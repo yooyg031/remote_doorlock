@@ -5,7 +5,7 @@
 
 입력
   - Git 커밋: 보고 기간(월~일)의 `git log`. 커밋 메시지 머리의 [RDL-XXX-NNN]으로 요구번호와 연결한다.
-  - docs/progress.json: 일정(WBS) 실적, 마일스톤, 주차별 요약·시험·이슈·순연·차주 계획 (직접 갱신)
+  - docs/progress.json: 일정(WBS) 실적, 마일스톤, 설계 변경 이력(changes), 주차별 요약·시험·이슈·순연·차주 계획 (직접 갱신)
 출력
   - reports/RDL_주간개발보고서_N주차.docx (맑은 고딕, A4)
 """
@@ -289,7 +289,16 @@ def build(week: int, repo: Path, progress: dict, out_dir: Path) -> Path:
     heading(doc, "8. 차주 계획")
     table(doc, ["단계", "작업", "계획 기간", "완료 기준"], wk.get("next", []), [1.2, 7.8, 3.2, 4.4], center=(0, 2))
 
-    heading(doc, "9. 첨부")
+    heading(doc, "9. 설계 변경 이력 (규격서 대비)")
+    chg = [c for c in progress.get("changes", [])
+           if date.fromisoformat(c["date"]) <= end and (week == 1 or date.fromisoformat(c["date"]) >= start)]
+    para(doc, "개발규격서와 다르게 구현한 사항. 전체 이력과 상세 사유는 docs/설계변경이력.md.", 9, color="5B6470")
+    table(doc, ["번호", "항목", "변경 전 → 후", "사유", "영향"],
+          [[c["id"], c["item"], f"{c['before']} → {c['after']}", c["reason"], c["impact"]] for c in chg]
+          or [["—", "금주 변경 없음", "", "", ""]],
+          [1.8, 2.4, 3.6, 5.6, 3.2], center=(0,))
+
+    heading(doc, "10. 첨부")
     for a in wk.get("attach", []) or ["(없음)"]:
         bullet(doc, a)
 
