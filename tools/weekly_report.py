@@ -179,6 +179,13 @@ def table(doc, header, rows, widths_cm, center=(), color_fn=None):
             set_font(cells[i].paragraphs[0].add_run(str(v)), 9.5, color=color)
             if i in center:
                 cells[i].paragraphs[0].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    t.autofit = False
+    tblPr = t._tbl.tblPr
+    layout = OxmlElement("w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    tblPr.append(layout)
+    for i, w in enumerate(widths_cm):
+        t.columns[i].width = Cm(w)
     for row in t.rows:
         for i, w in enumerate(widths_cm):
             row.cells[i].width = Cm(w)
@@ -194,6 +201,7 @@ def build(week: int, repo: Path, progress: dict, out_dir: Path) -> Path:
     wk = progress.get("weeks", {}).get(str(week), {})
     reqs = progress.get("requirements", {})
     commits = git_commits(repo, start, end)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     doc = Document()
     sec = doc.sections[0]
@@ -232,7 +240,7 @@ def build(week: int, repo: Path, progress: dict, out_dir: Path) -> Path:
     heading(doc, "1. 금주 요약")
     summary = list(wk.get("summary", []))
     summary.append(f"진척률: 계획 {round(plan_sum / n)}% / 실적 {round(act_sum / n)}% (단계 평균)")
-    summary.append(f"금주 커밋 {len(commits)}건, 연결된 요구번호 {len({c['req'] for c in commits if c['req'].startswith('RDL')})}개")
+    summary.append(f"금주 커밋 {len(commits)}건, 연결된 요구번호 {len({r for c in commits for r in expand_req(c['req'])})}개")
     for s in summary:
         bullet(doc, s)
 
@@ -285,7 +293,6 @@ def build(week: int, repo: Path, progress: dict, out_dir: Path) -> Path:
     for a in wk.get("attach", []) or ["(없음)"]:
         bullet(doc, a)
 
-    out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"RDL_주간개발보고서_{week}주차.docx"
     doc.save(out)
     if chart:
