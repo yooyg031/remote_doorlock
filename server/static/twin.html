@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RDL 디지털 트윈 · 원격 제어</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/twin.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="card head">
+  <div>
+    <div class="eyebrow">원격 디지털 도어락 · RDL</div>
+    <h1>디지털 트윈 · 원격 제어</h1>
+  </div>
+  <div class="chips">
+    <span class="chip" id="via">접속 경로 확인 중</span>
+    <span class="arrow">→</span><span class="chip">라즈베리파이</span>
+    <span class="arrow">→</span><span class="chip" id="unoChip">아두이노</span>
+    <span class="pill dark mono" id="rtt">왕복 — ms</span>
+    <span class="pill" id="wsState">연결 중</span>
+    <span class="pill muted" id="tlmRate">텔레메트리 —</span>
+    <form method="post" action="/logout"><button class="btn small" type="submit">로그아웃</button></form>
+  </div>
+</header>
+
+<div class="row">
+  <section class="card grow">
+    <div class="title-row"><h2>트윈 뷰 — 실물 동작 재현</h2><span class="sub">아두이노 텔레메트리를 보간해 그립니다</span></div>
+    <div class="panels">
+      <div class="panel">
+        <div class="cap">평면도 — 문짝 · 빗장</div>
+        <div class="stage" id="plan">
+          <span class="lbl tl">실외</span><span class="lbl bl">실내</span>
+          <div class="arc"></div>
+          <div class="wall left"></div><div class="wall right"></div><div class="strike"></div>
+          <div class="leaf" id="leaf"><div class="bolt" id="bolt"></div><div class="servo-box"></div></div>
+          <div class="hinge"></div>
+          <span class="lbl tr strong" id="lockText">—</span>
+          <span class="lbl br" id="doorText">문짝 — · 리드 스위치 A5</span>
+        </div>
+        <div class="servo-row">
+          <div class="dial"><div class="needle" id="needle"></div><div class="hub"></div></div>
+          <div class="small-text"><b>서보</b> 지령 <span class="mono" id="servoCmd">—</span>° · 표시 <span class="mono strong" id="servoNow">—</span>°<br><span class="muted">빗장 돌출 <span id="boltMm">—</span> mm</span></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="cap">측면도 — 초음파 접근 감지</div>
+        <div class="stage" id="side">
+          <div class="beam" id="beam"></div>
+          <div class="threshold"></div><span class="lbl th">50 cm</span>
+          <div class="sensor"></div>
+          <div class="ground"></div>
+          <div class="person" id="person"><i class="h"></i><i class="b"></i><i class="l1"></i><i class="l2"></i></div>
+          <span class="lbl tr mono strong" id="distText">— cm</span>
+          <span class="lbl br" id="sessText">감지 없음</span>
+        </div>
+        <div class="small-text muted">50 cm 이내 1 s 유지 시 입력 시도 세션 시작</div>
+      </div>
+      <div class="panel">
+        <div class="cap">현관 패널 — 키패드 · LED · 부저</div>
+        <div class="stage pad-stage">
+          <div class="pad-row">
+            <div class="keypad" id="keypad"></div>
+            <div class="pad-info">
+              <div class="muted xs">입력</div>
+              <div class="mono dots" id="dots">○○○○</div>
+              <div class="muted xs">누른 키 위치는<br>보안상 표시 안 함</div>
+            </div>
+          </div>
+          <div class="leds">
+            <span><i class="led" id="ledG"></i>녹색</span>
+            <span><i class="led" id="ledR"></i>적색</span>
+            <span><i class="led buzz" id="buzz"></i>부저 <b id="buzzText">OFF</b></span>
+          </div>
+        </div>
+        <div class="small-text muted">아두이노 상태 <b id="fsmText" class="ink">—</b></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card side">
+    <div class="title-row"><h2>카메라</h2><span class="sub">MJPEG 별도 스트림</span></div>
+    <div class="cam">
+      <img id="cam" alt="현관 앞 실시간 영상" src="/stream.mjpg">
+      <div class="cam-off" id="camOff" hidden>카메라 영상 없음</div>
+      <span class="live">LIVE</span>
+      <span class="cam-clock mono" id="camClock"></span>
+    </div>
+  </section>
+</div>
+
+<div class="row">
+  <section class="card grow">
+    <div class="title-row">
+      <h2>동작 로직</h2>
+      <div class="fsm" id="fsmChips"></div>
+    </div>
+    <div class="now" id="nowText">대기 중</div>
+    <ol class="flow" id="flow"></ol>
+  </section>
+
+  <section class="card side">
+    <h2>직접 제어</h2>
+    <div class="btn-row">
+      <button class="btn primary big" id="btnUnlock">열기</button>
+      <button class="btn outline big" id="btnLock">잠금</button>
+    </div>
+    <div class="last mono" id="lastCmd">대기 중 — 명령 없음</div>
+    <div class="sep"></div>
+    <label class="arm"><input type="checkbox" id="arm"> 개발자 제어 — 실물 구동 허용</label>
+    <div class="jog">
+      <label for="jog">서보 각도</label>
+      <input id="jog" type="range" min="0" max="90" step="5" value="45" disabled>
+      <span class="mono" id="jogVal">45°</span>
+      <button class="btn small" id="btnJog" disabled>적용</button>
+    </div>
+    <div class="grid4">
+      <button class="btn small dev" data-op="LED" data-arg="G" disabled>녹색 LED</button>
+      <button class="btn small dev" data-op="LED" data-arg="R" disabled>적색 LED</button>
+      <button class="btn small dev" data-op="BUZZ" disabled>부저</button>
+      <button class="btn small" id="btnPing">PING</button>
+    </div>
+  </section>
+</div>
+
+<div class="row">
+  <section class="card grow">
+    <div class="title-row">
+      <h2>원격 시리얼 · 통신 모니터 <span class="sub">최신이 위 · 텔레메트리는 1 Hz만 표시</span></h2>
+      <button class="btn small" id="btnPause">일시정지</button>
+    </div>
+    <div class="mon-wrap">
+      <table class="mon">
+        <thead><tr><th>시각</th><th>구간</th><th>원본</th><th>해석</th><th class="r">지연</th></tr></thead>
+        <tbody id="mon"></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="card side">
+    <h2>상태값 · 통신 지표</h2>
+    <div class="stats" id="stats"></div>
+    <div class="small-text muted">왕복 지연은 1 s마다 WebSocket PING으로, 시리얼 왕복은 서버의 아두이노 PING으로 잽니다.
+      <a href="/api/logs.csv">기록 CSV 내려받기</a></div>
+  </section>
+</div>
+
+</div>
+<script src="/static/twin.js"></script>
+</body>
+</html>
