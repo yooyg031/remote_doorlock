@@ -1,0 +1,81 @@
+// RDL 도어 제어 코어 — 상태머신, 서보 램프, 자동 재잠금, 키패드 인증, 초음파 세션, 텔레메트리
+// Arduino API에 의존하지 않는다. 하드웨어 입출력은 rdl_door.ino(실물)와 firmware/sim(PC 시뮬레이터)이 담당한다.
+#pragma once
+#include <stdint.h>
+#include "config.h"
+#include "proto.h"
+
+enum Fsm : uint8_t { F_LOCKED = 0, F_UNLOCKING = 1, F_UNLOCKED = 2, F_LOCKING = 3, F_LOCKOUT = 4 };
+enum Src : uint8_t { SRC_NONE = 0, SRC_REMOTE, SRC_KEYPAD, SRC_AUTO, SRC_DEV };
+enum Op  : uint8_t { OP_NONE = 0, OP_UNLOCK, OP_LOCK, OP_SERVO };
+
+typedef void (*SendFn)(const char* body);   // body만 넘기면 호출 측이 프레임으로 감싸 송신
+
+class RdlCore {
+ public:
+  void begin(uint32_t now, SendFn send, const char* pin);
+  void tick(uint32_t now);                 // 매 루프 호출
+  void onFrame(char* body);                // 수신 프레임 body ('@', '*CS' 제외)
+  void onRxError(RxResult r);
+  void onKey(char k);
+  void setDoorClosed(bool closed);         // 디바운스된 리드 스위치 값
+  void setDistance(int cm);                // 초음파 거리 (측정 실패 = US_INVALID_CM)
+
+  // 출력 — 호출 측이 실제 핀에 반영
+  int  servoDeg() const { return servo_; }
+  bool ledG() const;
+  bool ledR() const;
+  bool buzzer() const;
+  Fsm  fsm() const;
+  bool doorClosed() const { return doorClosed_; }
+  uint8_t keyCount() const { return klen_; }
+  uint8_t fails() const { return fails_; }
+
+ private:
+  void requestUnlock(Src src, int seq);
+  void requestLock(Src src, int seq);
+  void complete();
+  void res(int seq, const char* op, bool ok, const char* msg);
+  void evt(const char* src, const char* msg);
+  void telemetry(bool force);
+  bool unlockedLogical() const { return servo_ >= 45 && target_ >= 45; }
+  bool blink(uint32_t period) const { return ((now_ / period) & 1) == 0; }
+
+  SendFn send_ = 0;
+  uint32_t now_ = 0;
+  char pin_[PIN_MAX_LEN + 1];
+
+  // 서보
+  int servo_ = SERVO_LOCK_DEG, target_ = SERVO_LOCK_DEG;
+  uint32_t lastStep_ = 0;
+
+  // 진행 중 동작
+  struct { bool active; Src src; Op op; int seq; } pend_ = {false, SRC_NONE, OP_NONE, -1};
+  int lastSeq_ = -1;
+  char lastRes_[RDL_FRAME_MAX];
+
+  // 문짝 · 재잠금
+  bool doorClosed_ = true, ajarSent_ = false;
+  uint32_t unlockedAt_ = 0, doorClosedAt_ = 0, doorOpenSince_ = 0;
+
+  // 키패드
+  char keys_[PIN_MAX_LEN + 1];
+  uint8_t klen_ = 0, fails_ = 0;
+  bool lockout_ = false;
+  uint32_t lockoutUntil_ = 0;
+
+  // 초음파 세션
+  int dist_ = US_INVALID_CM;
+  bool session_ = false, nearOn_ = false, farOn_ = false, sessOk_ = false;
+  uint32_t nearSince_ = 0, farSince_ = 0;
+  uint8_t attempts_ = 0;
+
+  // 표시
+  uint32_t gBlinkUntil_ = 0, rBlinkUntil_ = 0, buzzUntil_ = 0, buzzPatStart_ = 0, buzzPatUntil_ = 0;
+
+  // 일련번호 · 텔레메트리
+  uint16_t eseq_ = 0, tseq_ = 0;
+  uint32_t lastTlm_ = 0;
+  char lastTlmBody_[RDL_FRAME_MAX];
+  bool forceTlm_ = true;
+};
