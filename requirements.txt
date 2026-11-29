@@ -1,0 +1,13 @@
+# 라즈베리파이 서버 (Python 3.11+). 아래 버전으로 시험함 (2026-11-29).
+# picamera2는 OS 패키지로 설치: sudo apt install -y python3-picamera2  (venv는 --system-site-packages로 생성)
+fastapi==0.165.0
+starlette==1.7.0
+uvicorn[standard]==0.54.0
+pyserial==3.5
+httpx==0.29.0
+itsdangerous==2.2.0
+python-multipart==0.0.32
+# 도구·시험
+python-docx==1.2.0
+matplotlib==3.11.2
+pytest>=8
