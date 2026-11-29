@@ -8,7 +8,7 @@ Tailscale로 외부망에서도 트윈을 보며 직접 제어·디버깅할 수
                                         카메라 · SQLite · Telegram                 키패드 · 초음파 · 리드 스위치 · 서보 · LED · 부저
 ```
 
-설계 기준: [`docs/RDL_코드설계서.md`](docs/RDL_코드설계서.md) · 작업 규칙: [`CLAUDE.md`](CLAUDE.md) · 규격서 대비 변경: [`docs/설계변경이력.md`](docs/설계변경이력.md) (DCR-001 웹 서버 Flask → FastAPI)
+설계 기준: [`docs/RDL_코드설계서.md`](docs/RDL_코드설계서.md) · 작업 규칙: [`CLAUDE.md`](CLAUDE.md) · 실물 배선: [`docs/RDL_시스템ICD.md`](docs/RDL_시스템ICD.md) · 규격서 대비 변경: [`docs/설계변경이력.md`](docs/설계변경이력.md) (DCR-001 웹 서버 Flask → FastAPI)
 
 ## 1. 실물 없이 PC에서 돌려 보기 (SIL 시뮬레이터)
 펌웨어 판단 로직(`core.cpp`)을 PC에서 그대로 실행하고, 가상 시리얼로 서버와 연결한다.

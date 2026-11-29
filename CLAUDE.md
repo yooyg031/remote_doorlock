@@ -1,6 +1,6 @@
 # CLAUDE.md — RDL 원격 디지털 도어락
 
-이 저장소에서 Claude Code가 작업할 때 따르는 규칙. 설계 기준은 `docs/RDL_코드설계서.md`.
+이 저장소에서 Claude Code가 작업할 때 따르는 규칙. 설계 기준은 `docs/RDL_코드설계서.md`, 실물 배선은 `docs/RDL_시스템ICD.md`(원본 데이터 `tools/breadboard.py`).
 
 ## 구성
 - `firmware/` 아두이노 UNO 펌웨어. 판단 로직은 `rdl_door/core.cpp`(Arduino API 비의존), 하드웨어 입출력은 `rdl_door.ino`.
@@ -9,7 +9,7 @@
 
 ## 변경하면 안 되는 약속
 - 시리얼: **115200 bps 8N1**, 프레임 `@body*CS\n`, 최대 80 B, 결과 문자열 **"문 열림" / "문 닫힘"** (개발규격서 RDL-EVT-001).
-- 핀: 1.2절 표 (리드 스위치 A5, 서보 D10 …). 바꾸면 설계서·`config.h`·회로도를 함께 고친다.
+- 핀: 1.2절 표 (리드 스위치 A5, 서보 D10 …). 바꾸면 설계서·`config.h`·`tools/breadboard.py`·시스템 ICD를 함께 고치고 `tests/test_wiring.py`로 확인한다.
 - 펌웨어 `proto.cpp`와 서버 `proto.py`의 체크섬·형식은 항상 같아야 한다 (`tests/test_proto.py`가 확인).
 - 문짝이 열려 있으면 빗장을 내밀지 않는다. 시작 상태는 항상 잠금.
 - PIN·토큰·비밀번호 원문을 코드·로그·커밋에 넣지 않는다 (`.env`, `config.h`의 기본 PIN은 실사용 전 교체).
