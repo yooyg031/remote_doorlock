@@ -1,0 +1,8 @@
+# /etc/udev/rules.d/99-rdl-uno.rules — 아두이노를 항상 /dev/rdl-uno 로 연결
+# 적용: sudo cp deploy/99-rdl-uno.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+# 보드의 실제 값은 `udevadm info -a -n /dev/ttyACM0 | grep -E "idVendor|idProduct"` 로 확인한다 (확실하지 않음).
+
+# 정품 UNO R3 (ATmega16U2): 2341:0043
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2341", ATTRS{idProduct}=="0043", SYMLINK+="rdl-uno", GROUP="dialout", MODE="0660"
+# CH340 호환 보드: 1a86:7523 (/dev/ttyUSB0)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="rdl-uno", GROUP="dialout", MODE="0660"
