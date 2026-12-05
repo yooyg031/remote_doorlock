@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import logging
 import threading
 import time
@@ -267,29 +268,40 @@ class SerialBridge:
                 await asyncio.wait_for(self._ready.wait(), self.boot_wait + 0.5)
             except asyncio.TimeoutError:
                 pass
-            self._seq = (self._seq + 1) % 1000
-            body = ",".join(["CMD", f"{self._seq:03d}", op, *[str(a) for a in args]])
-            p = Pending(self._seq, op, body, self._loop.create_future())
-            self._pending = p
-            try:
-                for attempt in range(2):
-                    if p.fut.done():
-                        return {**p.fut.result(), "seq": p.seq}
-                    p.tries = attempt + 1
-                    p.sent_at = time.monotonic()
-                    self._write(body, epoch, retry=attempt != 0)
-                    try:
-                        r = await asyncio.wait_for(asyncio.shield(p.fut), self.cmd_timeout)
-                        r["seq"] = p.seq
-                        return r
-                    except asyncio.TimeoutError:
-                        if attempt == 0:
-                            self.counters.retries += 1
-                            log.info("응답 없음, 재전송 seq=%03d %s", p.seq, op)
-                self.counters.timeouts += 1
-                raise CommandError("현장장치 응답 없음 · 실행 결과 미확인")
-            finally:
-                self._pending = None
+            if op in {"UNLOCK", "LOCK", "SERVO", "SIM"}:
+                token = secrets.token_hex(4)
+                try:
+                    lease = await self._exchange(epoch, "LEASE", token, attempts=1, timeout=min(1.0, self.cmd_timeout))
+                except CommandError as exc:
+                    raise CommandError("현장장치 준비 응답 없음 · 구동 명령 미전송") from exc
+                if not lease["ok"] or lease["msg"] != "READY":
+                    raise CommandError("현장장치가 구동 허가를 지원하지 않음 · 구동 명령 미전송")
+                args = (*args, token)
+            return await self._exchange(epoch, op, *args)
+
+    async def _exchange(self, epoch: int, op: str, *args, attempts: int = 2, timeout: float | None = None) -> dict:
+        self._seq = (self._seq + 1) % 1000
+        body = ",".join(["CMD", f"{self._seq:03d}", op, *map(str, args)])
+        p = Pending(self._seq, op, body, self._loop.create_future())
+        self._pending = p
+        try:
+            for attempt in range(attempts):
+                if p.fut.done():
+                    return {**p.fut.result(), "seq": p.seq}
+                p.tries = attempt + 1
+                p.sent_at = time.monotonic()
+                self._write(body, epoch, retry=attempt != 0)
+                try:
+                    result = await asyncio.wait_for(asyncio.shield(p.fut), timeout or self.cmd_timeout)
+                    return {**result, "seq": p.seq}
+                except asyncio.TimeoutError:
+                    if attempt + 1 < attempts:
+                        self.counters.retries += 1
+                        log.info("응답 없음, 재전송 seq=%03d %s", p.seq, op)
+            self.counters.timeouts += 1
+            raise CommandError("현장장치 응답 없음 · 실행 결과 미확인")
+        finally:
+            self._pending = None
 
     async def _watch(self) -> None:
         """연결 감시: 유휴 시 PING, 3회 연속 실패면 링크 다운 + 포트 재오픈"""

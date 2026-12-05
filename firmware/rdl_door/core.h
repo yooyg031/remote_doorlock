@@ -15,7 +15,7 @@ class RdlCore {
  public:
   void begin(uint32_t now, SendFn send, const char* pin, bool doorClosed = true);
   void tick(uint32_t now);                 // 매 루프 호출
-  void onFrame(char* body);                // 수신 프레임 body ('@', '*CS' 제외)
+  void onFrame(char* body, uint32_t receivedAt);  // 프레임 처리 시점의 장치 시각
   void onRxError(RxResult r);
   void onKey(char k);
   void configureTestPin(const char* saved, void (*save)(const char*));
@@ -66,6 +66,8 @@ class RdlCore {
   struct { bool active; Src src; Op op; int seq; } pend_ = {false, SRC_NONE, OP_NONE, -1};
   int lastSeq_ = -1;
   char lastRes_[RDL_FRAME_MAX];
+  uint32_t leaseAt_ = 0;
+  char lease_[9] = {};
 
   // 문짝 · 재잠금
   bool doorClosed_ = true, ajarSent_ = false, openedSinceUnlock_ = false;

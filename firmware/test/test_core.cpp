@@ -17,9 +17,21 @@ static int fails = 0, passes = 0;
 
 static void run(uint32_t ms) { for (uint32_t i = 0; i < ms; i++) { t++; c.tick(t); } }
 static bool has(const char* s) { for (auto& o : out) if (o.find(s) != std::string::npos) return true; return false; }
-static void cmd(const char* body) { char b[96]; strcpy(b, body); c.onFrame(b); }
+static void frame(const char* body) { char b[96]; strcpy(b, body); c.onFrame(b, t); }
+static std::string previousMotion;
+static void cmd(const char* body) {
+  const std::string cmdBody(body);
+  const std::string op = cmdBody.substr(8, cmdBody.find(',', 8) - 8);
+  if (op != "LOCK" && op != "UNLOCK" && op != "SERVO" && op != "SIM") {
+    frame(body);
+    return;
+  }
+  if (cmdBody != previousMotion) frame("CMD,999,LEASE,12345678");
+  previousMotion = cmdBody;
+  frame((cmdBody + ",12345678").c_str());
+}
 static void keys(const char* s) { for (; *s; s++) { c.onKey(*s); run(50); } }
-static void reset() { out.clear(); t = 0; c = RdlCore(); c.begin(0, cap, "1234"); }
+static void reset() { out.clear(); previousMotion.clear(); t = 0; c = RdlCore(); c.begin(0, cap, "1234"); }
 
 int main() {
   // 프레임
@@ -271,6 +283,18 @@ int main() {
   run(NO_ENTRY_RELOCK_MS - 250);
   cmd("CMD,095,UNLOCK"); run(450);
   CHECK(c.servoDeg() == 0, "retry of the same unlock does not extend the window");
+
+  reset();
+  frame("CMD,100,LEASE,01234567");
+  t += CONTROL_LEASE_MS;  // 장치 루프가 멈췄다가 구동 프레임을 처리하는 경우
+  frame("CMD,101,UNLOCK,01234567");
+  run(400);
+  CHECK(c.servoDeg() == 0 && has("RES,101,UNLOCK,ERR,ERR_STALE"), "expired motion frame cannot unlock");
+  frame("CMD,102,LEASE,89abcdef");
+  frame("CMD,103,UNLOCK,89abcdef"); run(400);
+  CHECK(c.servoDeg() == 90, "fresh lease permits motion after expiration");
+  frame("CMD,104,LOCK,89abcdef"); run(400);
+  CHECK(c.servoDeg() == 90 && has("RES,104,LOCK,ERR,ERR_STALE"), "a lease only authorizes one motion frame");
 
   printf("core tests: %d passed, %d failed\n", passes, fails);
   return fails ? 1 : 0;

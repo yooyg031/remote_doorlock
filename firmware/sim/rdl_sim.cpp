@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
       for (ssize_t i = 0; i < n; i++) {
         char* body = nullptr;
         RxResult r = rdl_feed(rx, buf[i], &body);
-        if (r == RX_FRAME) { fprintf(stderr, "[sim] ← @%s\n", body); core.onFrame(body); }
+        if (r == RX_FRAME) { fprintf(stderr, "[sim] ← @%s\n", body); core.onFrame(body, nowMs()); }
         else if (r != RX_NONE) core.onRxError(r);
       }
     }

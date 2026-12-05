@@ -178,7 +178,7 @@ void loop() {
   while (Serial.available() > 0) {
     char* body = 0;
     RxResult r = rdl_feed(rx, (char)Serial.read(), &body);
-    if (r == RX_FRAME) core.onFrame(body);
+    if (r == RX_FRAME) core.onFrame(body, millis());
     else if (r != RX_NONE) core.onRxError(r);
   }
 

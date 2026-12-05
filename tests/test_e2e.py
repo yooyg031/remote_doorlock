@@ -46,7 +46,7 @@ def test_twin_control_flow(sim, tmp_path):
         assert r.headers["location"] == "/"
         with c.websocket_connect("/ws") as ws:
             hello = ws.receive_json()
-            assert hello["t"] == "hello" and hello["baud"] == 115200
+            assert hello["t"] == "hello" and hello["baud"] == 115200 and hello["login"] is True
             wait(ws, lambda m: m["t"] == "tlm")
 
             # 원격 열기 → 서보 중간 각도 텔레메트리 → RES "문 열림"
@@ -107,7 +107,7 @@ def test_twin_control_flow(sim, tmp_path):
 
 
 def test_command_timeout_when_uno_silent(tmp_path, sim):
-    # 시뮬레이터를 멈추면(현장장치 무응답) 1회 재전송 후 실패 응답
+    # 현장장치가 준비 응답을 보내지 않으면 구동 프레임을 전송하지 않는다.
     import os
     import signal
     with TestClient(make_app(tmp_path, sim.port)) as c:
@@ -119,7 +119,36 @@ def test_command_timeout_when_uno_silent(tmp_path, sim):
             try:
                 ws.send_json({"t": "cmd", "id": "t1", "op": "UNLOCK"})
                 res = wait(ws, lambda m: m["t"] == "res" and m.get("id") == "t1", timeout=8)
-                assert not res["ok"] and "실행 결과 미확인" in res["msg"]
+                assert not res["ok"] and "구동 명령 미전송" in res["msg"]
             finally:
                 os.kill(sim.pid, signal.SIGCONT)
-        assert c.get("/api/health").json()["counters"]["retries"] >= 1
+        assert c.get("/api/health").json()["counters"]["timeouts"] >= 1
+
+
+def test_delayed_serial_unlock_does_not_run_after_simulator_resumes(sim):
+    import os
+    import signal
+
+    import serial
+
+    from server.proto import encode
+
+    with serial.Serial(sim.port, 115200, timeout=0.1) as port:
+        def expect(marker):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                line = port.readline()
+                if marker in line:
+                    return line
+            raise AssertionError(f"Missing serial response: {marker!r}")
+
+        port.write(encode("CMD,700,LEASE,01234567"))
+        expect(b"RES,700,LEASE,OK,READY")
+        os.kill(sim.pid, signal.SIGSTOP)
+        try:
+            port.write(encode("CMD,701,UNLOCK,01234567"))
+            time.sleep(1.7)
+        finally:
+            os.kill(sim.pid, signal.SIGCONT)
+        expect(b"RES,701,UNLOCK,ERR,ERR_STALE")
+        expect(b"F=0,L=1,S=0")

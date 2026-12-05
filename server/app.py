@@ -363,6 +363,8 @@ def create_app(settings: Settings) -> FastAPI:
         try:
             r = await bridge.command(op, *args)
             ok, text = r["ok"], r["msg"]
+            if text == "ERR_STALE":
+                text = "구동 명령 유효 시간 초과 · 다시 요청해 주세요"
         except CommandError as e:
             r, ok, text = {}, False, str(e)
         res = {"t": "res", "id": cid, "op": op, "ok": ok, "msg": text, "by": c.user,
@@ -392,7 +394,7 @@ def create_app(settings: Settings) -> FastAPI:
         hub.send(c, {"t": "hello", "user": user, "via": via_of(ip), "version": __version__,
                      "tlm": state["tlm"], "link": bridge.link.up, "baud": settings.baud,
                      "counters": bridge.counters.as_dict(), "serial_rtt_ms": bridge.link.serial_rtt_ms,
-                     "camera": camera.available, "hardware_test": settings.hardware_test,
+                     "camera": camera.available, "hardware_test": settings.hardware_test, "login": True,
                      "simulation": dict(simulation), "ts": time.time()})
         try:
             while True:

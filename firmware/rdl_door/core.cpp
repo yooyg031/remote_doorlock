@@ -22,6 +22,7 @@ void RdlCore::begin(uint32_t now, SendFn send, const char* pin, bool doorClosed)
   startUnlockWindow();
   lastStep_ = now;
   lastRes_[0] = '\0';
+  lease_[0] = '\0';
   lastTlmBody_[0] = '\0';
   clearPinInput();
   doorClosedAt_ = doorOpenSince_ = now;
@@ -563,7 +564,7 @@ void RdlCore::onRxError(RxResult r) {
   if (send_) send_(b);
 }
 
-void RdlCore::onFrame(char* body) {
+void RdlCore::onFrame(char* body, uint32_t receivedAt) {
   char* f[6];
   uint8_t n = rdl_split(body, f, 6);
   if (n < 3 || strcmp(f[0], "CMD") != 0 || strlen(f[1]) != 3) { onRxError(RX_BAD_FMT); return; }
@@ -580,6 +581,26 @@ void RdlCore::onFrame(char* body) {
     }
   }
   if (pend_.active && seq == pend_.seq && !strcmp(op, opName(pend_.op))) return;
+
+  if (!strcmp(op, "LEASE")) {
+    if (n != 4 || strlen(f[3]) != 8 || strspn(f[3], "0123456789abcdef") != 8) {
+      res(seq, op, false, "ERR_ARG");
+      return;
+    }
+    memcpy(lease_, f[3], sizeof lease_);
+    leaseAt_ = receivedAt;
+    res(seq, op, true, "READY");
+    return;
+  }
+  if (!strcmp(op, "UNLOCK") || !strcmp(op, "LOCK") || !strcmp(op, "SERVO") || !strcmp(op, "SIM")) {
+    const uint8_t expected = (!strcmp(op, "UNLOCK") || !strcmp(op, "LOCK")) ? 4 : 5;
+    if (n != expected || !lease_[0] || strcmp(f[n - 1], lease_) || receivedAt - leaseAt_ >= CONTROL_LEASE_MS) {
+      res(seq, op, false, "ERR_STALE");
+      return;
+    }
+    lease_[0] = '\0';
+    --n;
+  }
 
   if (!strcmp(op, "SIM")) {
     if (n == 4) simulationCommand(op, f[3], seq);

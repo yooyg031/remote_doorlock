@@ -117,12 +117,12 @@ def test_bridge_ignores_mismatched_responses_and_cancels_requests_on_reconnect(m
         written = asyncio.Event()
         monkeypatch.setattr(bridge, "_write", lambda *_, **__: written.set())
 
-        first = asyncio.create_task(bridge.command("UNLOCK"))
+        first = asyncio.create_task(bridge.command("PING"))
         await written.wait()
         seq = bridge._pending.seq
         bridge._on_line(encode(f"RES,{seq:03d},LOCK,OK,test"), time.monotonic())
         assert not bridge._pending.fut.done()
-        bridge._on_line(encode(f"RES,{seq:03d},UNLOCK,OK,test"), time.monotonic())
+        bridge._on_line(encode(f"RES,{seq:03d},PING,OK,test"), time.monotonic())
         assert (await first)["ok"]
 
         async with bridge._cmd_lock:
