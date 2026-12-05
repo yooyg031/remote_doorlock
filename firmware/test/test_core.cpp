@@ -64,18 +64,58 @@ int main() {
   run(20000);
   CHECK(c.fsm() == F_UNLOCKED, "문짝 열린 동안 자동 재잠금 안 함");
 
-  // 문짝 닫힘 → 10 s 뒤 자동 재잠금
-  c.setDoorClosed(true); run(9000);
-  CHECK(c.fsm() == F_UNLOCKED, "닫힌 뒤 9 s: 아직 열림");
-  run(1500);
+  // Closing starts a separate, shorter timer.
+  c.setDoorClosed(true); run(CLOSED_RELOCK_MS - 1);
+  CHECK(c.fsm() == F_UNLOCKED && has("W=2"), "door closure starts its own countdown");
+  run(400);
   CHECK(c.fsm() == F_LOCKED && has("EVT") && has("AUTO,문 닫힘"), "자동 재잠금 + EVT AUTO 문 닫힘");
 
   // 잠그는 도중 문짝 열림 → 중단·되돌림
   reset();
   cmd("CMD,020,UNLOCK"); run(400);
   cmd("CMD,021,LOCK"); run(60);
-  c.setDoorClosed(false); run(400);
+  c.setDoorClosed(false);
+  const auto interruptedAngle = c.servoDeg();
+  run(SERVO_STEP_MS);
+  CHECK(c.servoDeg() > interruptedAngle, "next step retracts as soon as the reed opens");
+  run(400);
   CHECK(c.servoDeg() == 90 && has("RES,021,LOCK,ERR,문짝 열림"), "잠금 중 문짝 열림 → 되돌림");
+
+  reset();
+  cmd("CMD,022,UNLOCK"); run(300);
+  run(NO_ENTRY_RELOCK_MS - 1);
+  CHECK(c.servoDeg() == 90 && has("W=1"), "unopened door uses the longer countdown");
+  run(400);
+  CHECK(c.servoDeg() == 0, "unopened door re-locks");
+  c.setDoorClosed(false); run(1);
+  CHECK(c.servoDeg() == 0 && c.buzzer() && has("잠금 위치에서 문 열림"), "opening at lock position warns without unlocking");
+
+  reset();
+  c.begin(0, cap, "1234", false);
+  CHECK(c.servoDeg() == 90 && !c.ledR(), "boot with open reed commands retraction");
+  run(AJAR_MS);
+  CHECK(c.servoDeg() == 90 && c.buzzer() && has("장시간 열림"), "door ajar alerts without locking");
+  c.setDoorClosed(true); run(CLOSED_RELOCK_MS - 1);
+  c.setDoorClosed(false); run(CLOSED_RELOCK_MS + 400);
+  CHECK(c.servoDeg() == 90, "reopening before expiry clears the closing countdown");
+  c.setDoorClosed(true); run(CLOSED_RELOCK_MS + 400);
+  CHECK(c.servoDeg() == 0 && c.ledR() && !c.buzzer(), "fresh closure safely re-locks and clears warning");
+
+  reset();
+  keys("12"); run(PIN_IDLE_MS); keys("34#"); run(400);
+  CHECK(c.servoDeg() == 0, "expired partial PIN cannot be completed");
+  reset();
+  c.begin(0, cap, "12345678");
+  keys("123456789#"); run(400);
+  CHECK(c.servoDeg() == 0, "overlong PIN is never truncated into an accepted credential");
+  reset();
+  c.begin(0, cap, "");
+  keys("1234#"); run(400);
+  CHECK(c.servoDeg() == 0, "no device PIN means no local keypad unlock");
+  reset();
+  c.begin(0, cap, "123456789");
+  keys("12345678#"); run(400);
+  CHECK(c.servoDeg() == 0, "invalid provisioned PIN fails closed");
 
   // 키패드 정상 PIN
   reset();
@@ -122,6 +162,87 @@ int main() {
   for (auto& o : out) if (o.rfind("TLM", 0) == 0) { tlm++; maxlen = o.size() + 5 > maxlen ? o.size() + 5 : maxlen; }
   CHECK(tlm >= 6 && tlm <= 21, "텔레메트리 20 Hz 이하 (1 s 동안)");
   CHECK(maxlen <= RDL_FRAME_MAX, "텔레메트리 프레임 길이 한도");
+
+  reset();
+  CHECK(c.ledR() && !c.ledG(), "servo at 0: red");
+  c.setDoorClosed(false);
+  CHECK(!c.ledG() && has("잠금 위치에서 문 열림"), "reed opening does not indicate unlock");
+  c.setDoorClosed(true);
+  CHECK(c.ledR() && !c.ledG(), "reed closed: red immediately");
+  cmd("CMD,070,UNLOCK"); run(100);
+  CHECK(c.servoDeg() < 90 && !c.ledR() && !c.ledG(), "movement does not indicate either endpoint");
+  run(300);
+  CHECK(c.servoDeg() == 90 && c.ledG() && !c.ledR(), "servo at 90: green");
+  c.setDoorClosed(false);
+  cmd("CMD,071,SERVO,0"); run(450);
+#if RDL_BENCH_SERVO
+  CHECK(c.servoDeg() == 0 && has("RES,071,SERVO,OK,0"), "bench jog with open reed");
+#else
+  CHECK(c.servoDeg() == 90 && has("RES,071,SERVO,ERR"), "normal jog guard");
+#endif
+  reset();
+  c.onKey('9');
+  CHECK(has("KEYPRESS,DIGIT") && !has("KEYPRESS,9"), "PIN digits are masked");
+  c.onKey('*');
+  CHECK(has("KEYPRESS,STAR"), "asterisk sent in protocol-safe form");
+
+  reset();
+  cmd("CMD,080,SIM,START");
+#if RDL_BENCH_SERVO
+  CHECK(c.ledR() && !c.ledG() && c.servoDeg() == 0 && has("SIM,START"), "simulation starts locked and red");
+  keys("*23#1234567#");
+  CHECK(has("SIM,PIN_LENGTH") && !has("SIM,PIN_SAVED"), "seventh digit cannot silently truncate");
+  keys("029187#");
+  CHECK(has("SIM,PIN_SAVED") && !has("029187"), "simulation saves PIN without echoing digits");
+  c.setDistance(150);
+  keys("029187#"); run(300);
+  CHECK(c.servoDeg() == 90 && c.ledG() && !c.ledR(), "valid PIN works at 150 cm");
+  run(200);
+  CHECK(!c.ledG(), "green toggles every 500 ms during reed wait");
+  CHECK(!has("SIM,REED_OK"), "already closed reed needs a new closure");
+  c.setDoorClosed(false); run(1);
+  c.setDoorClosed(true); run(1);
+  CHECK(c.ledG() && has("SIM,REED_OK"), "reed closure starts solid green");
+  run(4999);
+  CHECK(c.ledG(), "solid green lasts full 5 seconds");
+  run(1);
+  CHECK(!c.ledG() && !c.ledR(), "green turns off after five seconds");
+  c.onKey('*'); run(1900); c.onKey('A'); run(800);
+  CHECK(c.servoDeg() == 90, "additional key prevents standalone star");
+  c.onKey('*'); run(2000);
+  CHECK(c.ledG() && !c.buzzer(), "standalone star starts two seconds of green flashing");
+  run(2000);
+  CHECK(c.servoDeg() == 0 && c.buzzer() && !c.ledG(), "star lock has a one-second buzzer");
+  run(1000);
+  CHECK(!c.buzzer() && !c.ledG() && !c.ledR(), "star lock has an all-off interval");
+  run(500);
+  CHECK(c.ledR() && c.servoDeg() == 0, "red returns in idle lock state");
+  c.invalidateDistance();
+  cmd("CMD,082,SIM,RFID");
+  run(300);
+  CHECK(c.servoDeg() == 90 && has("SIM,OK,WAIT_REED"), "RFID works with no distance");
+  run(9700);
+  CHECK(has("SIM,REED_TIMEOUT") && c.buzzer(), "alarm starts after 10 seconds");
+  for (int pulse = 1; pulse <= 5; ++pulse) {
+    CHECK(c.buzzer(), "timeout buzzer pulse is on");
+    run(1000);
+    CHECK(!c.buzzer(), "timeout buzzer pulse ends after one second");
+    if (pulse < 5) run(1000);
+  }
+  run(300);
+  CHECK(c.ledR() && c.servoDeg() == 0, "fifth pulse ends and servo returns to idle");
+  cmd("CMD,083,MUTE,ON");
+  cmd("CMD,084,SIM,RFID"); run(10000);
+  CHECK(!c.buzzer(), "mute suppresses timeout buzzer");
+  cmd("CMD,085,SIM,STOP"); run(350);
+  CHECK(c.servoDeg() == 0 && has("SIM,STOP"), "ending simulation restores normal path");
+  cmd("CMD,086,BUZZ,300");
+  CHECK(!c.buzzer(), "mute also suppresses manual buzzer");
+  cmd("CMD,087,MUTE,OFF");
+  CHECK(c.buzzer(), "unmute restores buzzer signal");
+#else
+  CHECK(has("SIM,ERR,BENCH_ONLY") && c.servoDeg() == 0, "production build rejects simulation");
+#endif
 
   printf("core tests: %d passed, %d failed\n", passes, fails);
   return fails ? 1 : 0;

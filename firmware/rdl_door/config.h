@@ -8,10 +8,10 @@
 #define RDL_FRAME_MAX       80         // '@' ~ LF 포함 최대 바이트
 
 // ── 핀 (아두이노 UNO) ────────────────────────────────────
-#define PIN_KEY_R1          2
-#define PIN_KEY_R2          3
-#define PIN_KEY_R3          4
-#define PIN_KEY_R4          5
+#define PIN_KEY_R1          5
+#define PIN_KEY_R2          4
+#define PIN_KEY_R3          3
+#define PIN_KEY_R4          2
 #define PIN_KEY_C1          6
 #define PIN_KEY_C2          7
 #define PIN_KEY_C3          8
@@ -20,8 +20,8 @@
 #define PIN_LED_G           A0
 #define PIN_LED_R           A1
 #define PIN_BUZZER          A2
-#define PIN_US_TRIG         A3
-#define PIN_US_ECHO         A4
+#define PIN_US_TRIG         A4
+#define PIN_US_ECHO         A3
 #define PIN_REED            A5
 
 // 리드 스위치 극성: 자석이 붙어 문짝이 닫혔을 때 읽히는 값.
@@ -30,13 +30,21 @@
 #define REED_DEBOUNCE_MS    30
 
 // ── 서보 ────────────────────────────────────────────────
+// Enable only for a bench prototype with the servo disconnected from the installed bolt.
+#ifndef RDL_BENCH_SERVO
+#define RDL_BENCH_SERVO 0
+#endif
+
 #define SERVO_LOCK_DEG      0          // 빗장 돌출 (잠금)
 #define SERVO_UNLOCK_DEG    90         // 빗장 들어감 (해제)
 #define SERVO_STEP_DEG      3          // 램프 1단계 각도
 #define SERVO_STEP_MS       10         // 램프 주기 → 90°에 약 300 ms
 
 // ── 시간 (ms) ───────────────────────────────────────────
-#define RELOCK_MS           10000UL    // 해제 후 자동 재잠금 (문짝 닫힘 기준으로 재시작)
+#define NO_ENTRY_RELOCK_MS  7000UL
+#define CLOSED_RELOCK_MS    2000UL
+#define PIN_IDLE_MS         10000UL
+#define DOOR_ALERT_MS       3000UL    // 문 열림 경고음 길이
 #define AJAR_MS             60000UL    // 문짝 장시간 열림 경고
 #define LOCKOUT_MS          30000UL    // 오입력 차단 시간
 #define MAX_FAILS           5          // 연속 실패 허용 횟수
@@ -45,7 +53,14 @@
 #define PIN_MIN_LEN         4
 #define PIN_MAX_LEN         8
 // 초기 비밀번호. 실제 사용 전에 반드시 바꾼다 (저장소에 실 PIN을 올리지 않는다).
-#define RDL_DEFAULT_PIN     "1234"
+#define RDL_DEFAULT_PIN     "1234"     // Simulator and bench build only
+#ifndef RDL_DEVICE_PIN
+#if RDL_BENCH_SERVO
+#define RDL_DEVICE_PIN      RDL_DEFAULT_PIN
+#else
+#define RDL_DEVICE_PIN      ""         // Local PIN stays disabled until explicitly provisioned
+#endif
+#endif
 
 // ── 초음파 세션 (cm, ms) ────────────────────────────────
 #define US_PERIOD_MS        100        // 측정 주기

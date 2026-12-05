@@ -65,7 +65,7 @@ def test_twin_control_flow(sim, tmp_path):
             res = wait(ws, lambda m: m["t"] == "res" and m.get("id") == "a2")
             assert not res["ok"] and res["msg"] == "문짝 열림"
 
-            # 문짝 닫힘 → 10 s 뒤 자동 재잠금
+            # 문짝 닫힘 → 2 s 뒤 자동 잠금
             sim.send("door close")
             wait(ws, lambda m: m["t"] == "evt" and m["msg"] == "문짝 닫힘")
             wait(ws, lambda m: m["t"] == "evt" and m["src"] == "AUTO" and m["msg"] == "문 닫힘", timeout=13)

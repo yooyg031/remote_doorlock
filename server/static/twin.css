@@ -76,6 +76,7 @@ h2{margin:0;font-size:16px;font-weight:600}
 .pad-stage{padding:12px;display:flex;flex-direction:column;gap:10px}
 .pad-row{display:flex;gap:12px;align-items:flex-start}
 .keypad{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;width:112px;padding:4px;border-radius:6px;box-shadow:0 0 0 1px #C3CAD3;transition:box-shadow .08s}
+.keypad div.pressed{background:var(--blue);color:#fff;border-color:var(--blue);font-weight:700}
 .keypad.hit{box-shadow:0 0 0 3px var(--blue)}
 .keypad div{height:22px;border-radius:3px;background:#fff;border:1px solid #C3CAD3;display:flex;align-items:center;justify-content:center;font-size:11px;font-family:var(--mono)}
 .pad-info{display:flex;flex-direction:column;gap:6px}
@@ -147,3 +148,13 @@ h2{margin:0;font-size:16px;font-weight:600}
 .login-err{color:var(--red);margin:0}
 
 @media (max-width:600px){ .flow{grid-template-columns:1fr} .grid4{grid-template-columns:repeat(2,minmax(0,1fr))} }
+
+.mode-switch{display:flex;gap:8px;flex-wrap:wrap}
+.mode-switch [aria-pressed="true"]{color:var(--blue);border-color:var(--blue);background:#E8F0FC;font-weight:700}
+.developer-area{display:flex;flex-direction:column;gap:14px}
+.rfid-status{border-top:1px solid var(--line);padding-top:12px;display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+#simulationControls p{margin:0}
+#simulationControls .btn-row{flex-wrap:wrap}
+.pad-stage{height:auto;min-height:164px}
+.leds{flex-wrap:wrap;gap:10px}
+.leds b{font-size:11px}

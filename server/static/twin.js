@@ -3,18 +3,108 @@
 // 텔레메트리 사이를 requestAnimationFrame으로 보간해 실물 움직임을 그린다.
 
 const $ = (id) => document.getElementById(id);
-const FSM = ['LOCKED', 'UNLOCKING', 'UNLOCKED', 'LOCKING', 'LOCKOUT'];
+const FSM = ['LOCKED', 'UNLOCKING', 'UNLOCKED', 'LOCKING', 'LOCKOUT', 'MANUAL'];
 const MOTION = new Set(['UNLOCK', 'LOCK', 'SERVO']);
 
 let ws = null, tlm = null, rtt = null, serialRtt = null, link = false, armed = false, paused = false;
-let counters = {}, tlmTimes = [], lastMonTlm = 0, lastKeys = 0;
+let counters = {}, tlmTimes = [], lastMonTlm = 0;
 let pending = null, cmdN = 0, flowT0 = 0, lastFlowAt = 0;
 const flow = [];
+const keypadOrder = '123A456B789C*0#D';
+let mode = 'overview', simulationAvailable = false, rfidPoll = false;
+let lastTlmAt = -Infinity;
+let simActive = false, simMuted = false;
+const simMessages = {
+  START: '시험 시작 · 60초 안에 현장 키패드에서 *23#을 입력하면 시험용 PIN을 등록할 수 있습니다.',
+  ENTER_PIN: '현장 키패드에서 숫자 1~6자리 입력 후 #을 누르세요.',
+  PIN_SAVED: '시험용 PIN 저장 · PIN 뒤 #을 누르거나 RFID 태그를 대세요.',
+  PIN_LENGTH: 'PIN은 숫자 1~6자리입니다. 다시 입력한 뒤 #을 누르세요.',
+  PIN_CANCELLED: 'PIN 등록 입력이 취소됐습니다.',
+  PIN_WRONG: '시험용 PIN이 일치하지 않습니다.',
+  PIN_BLOCKED: '입력 오류 5회 · PIN 입력이 30초간 제한됩니다.',
+  READY: '시험 대기 · PIN 뒤 #을 누르거나 RFID 태그를 대세요.',
+  NO_PIN: '시험용 PIN 미등록 · RFID로 시험하거나 시험을 다시 시작해 PIN을 등록하세요.',
+  WAIT_REED: '열림 구동 · 10초 안에 리드 스위치를 붙이세요. 시작부터 붙어 있으면 뗐다가 붙이세요.',
+  REED_OK: '리드 감지 · 녹색 LED 5초 점등',
+  OPEN: '녹색 LED 종료 · 문이 닫힌 상태에서 *를 한 번 누르면 잠금 복귀',
+  REED_TIMEOUT: '리드 감지 시간 초과 · 부저 5회 후 잠금 복귀',
+  RETURN: '잠금 위치 복귀 중',
+  STAR_LOCK: '잠금 복귀 · 녹색 LED 2초 점멸 후 부저 1회',
+  STOPPING: '시험 종료 · 서보를 0°로 복귀 중',
+  STOP: '모의 시험 종료',
+  NOT_READY: 'PIN 등록을 마친 뒤 RFID 태그를 다시 대세요.',
+};
+function showSimulationStatus(status) {
+  if (status === 'START' || status === 'STOP') simActive = status === 'START';
+  if (status === 'MUTE_ON' || status === 'MUTE_OFF') {
+    simMuted = status === 'MUTE_ON';
+  } else {
+    $('simStatus').textContent = simMessages[status] || '';
+  }
+  updateButtons();
+}
+
+function showKey(event) {
+  const key = event === 'STAR' ? '*' : event === 'HASH' ? '#' : event;
+  const digit = key === 'DIGIT';
+  $('lastKey').textContent = digit ? '●' : (keypadCells.has(key) ? key : '—');
+  for (const [label, cell] of keypadCells) cell.classList.toggle('pressed', label === key);
+  if (digit) {
+    keypad.classList.add('hit');
+    clearTimeout(keyFlash);
+    keyFlash = setTimeout(() => keypad.classList.remove('hit'), 160);
+  }
+}
+
+function setMode(next) {
+  if (mode === 'developer' && next !== 'developer' && armed) {
+    send({ t: 'arm', on: false });
+    armed = false;
+    $('arm').checked = false;
+  }
+  mode = next;
+  const dev = next === 'developer';
+  const simulation = next === 'simulation';
+  for (const element of document.querySelectorAll('[data-developer]')) element.hidden = !dev;
+  $('simulationControls').hidden = !simulation;
+  $('developerMode').setAttribute('aria-pressed', String(dev));
+  $('simulationMode').setAttribute('aria-pressed', String(simulation));
+  updateButtons();
+}
+
+async function pollRfid() {
+  if (!simulationAvailable || rfidPoll) return;
+  rfidPoll = true;
+  const field = $('rfidStatus');
+  try {
+    const res = await fetch('/api/hardware-test', { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+    if (!res.ok) throw new Error('RFID status unavailable');
+    const s = await res.json();
+    const board = s.version ? (mode === 'developer' ? 'RC522 SPI ' + s.version : '연결됨') : '연결 확인 중';
+    const last = s.last_card ? ' · 최근 태그 ' + new Date(s.last_card * 1000).toLocaleTimeString() : '';
+    const current = s.card ? '태그 감지' : '태그를 가까이 대세요';
+    field.textContent = s.error || [board, current].join(' · ') + last;
+  } catch {
+    field.textContent = 'RFID 상태 갱신 실패';
+  } finally {
+    rfidPoll = false;
+  }
+}
+
+setInterval(pollRfid, 750);
+
 const disp = { servo: 0, door: 0, dist: 200 };
 
 // ── 화면 준비 ───────────────────────────────────────────
 const keypad = $('keypad');
-'123A456B789C*0#D'.split('').forEach((k) => { const d = document.createElement('div'); d.textContent = k; keypad.appendChild(d); });
+const keypadCells = new Map();
+let keyFlash;
+for (const key of keypadOrder) {
+  const cell = document.createElement('div');
+  cell.textContent = key;
+  keypad.appendChild(cell);
+  keypadCells.set(key, cell);
+}
 const fsmBox = $('fsmChips');
 FSM.forEach((n) => { const s = document.createElement('span'); s.textContent = n; s.dataset.n = n; fsmBox.appendChild(s); });
 
@@ -40,7 +130,13 @@ function setWs(on) {
   const el = $('wsState');
   el.textContent = on ? 'WebSocket 연결' : 'WebSocket 재연결 중';
   el.className = on ? 'pill' : 'pill bad';
-  if (!on) { pending = null; updateButtons(); }
+  if (!on) {
+    pending = null;
+    armed = false;
+    $('arm').checked = false;
+    showKey(null);
+    updateButtons();
+  }
 }
 setInterval(() => send({ t: 'ping', ts: performance.now() }), 1000);
 
@@ -54,6 +150,14 @@ function handle(m) {
       setLink();
       if (m.tlm) applyTlm(m.tlm);
       if (!m.camera) camOff();
+      simulationAvailable = !!m.hardware_test;
+      $('simulationMode').hidden = !simulationAvailable;
+      $('rfidStatus').textContent = simulationAvailable ? '연결 확인 중' : '미설정';
+      if (!simulationAvailable && mode === 'simulation') setMode('overview');
+      simActive = !!m.simulation?.active;
+      simMuted = !!m.simulation?.muted;
+      showSimulationStatus(m.simulation?.status);
+      if (simulationAvailable) pollRfid();
       break;
     }
     case 'pong': rtt = Math.round(performance.now() - m.ts); break;
@@ -62,6 +166,12 @@ function handle(m) {
       if (performance.now() - lastMonTlm >= 1000) { lastMonTlm = performance.now(); mon('rx', m.raw, tlmNote(m), '', false, m.ts); }
       break;
     case 'evt': {
+      if (simulationAvailable && m.src === 'SIM') showSimulationStatus(m.msg);
+      if (m.src === 'SYS' && m.msg === 'BOOT') {
+        showKey(null);
+        simActive = simMuted = false;
+        showSimulationStatus(null);
+      }
       const warn = /실패|차단|장시간|잠금 중|중단/.test(m.msg);
       mon('rx', m.raw, `이벤트 — ${m.src} ${m.msg}`, '', warn, m.ts);
       addFlow(`아두이노 이벤트 — ${m.src} "${m.msg}"`, warn ? 'warn' : 'rx', !pending);
@@ -73,9 +183,12 @@ function handle(m) {
       if (m.dir === 'tx' && pending && !isPing) addFlow(`라즈베리파이 → 아두이노 ${shortRaw(m.raw)}`, 'tx');
       break;
     }
+    case 'key': showKey(m.key); break;
     case 'res': onRes(m); break;
     case 'link':
       link = m.uno === 'up'; setLink();
+      if (!link) showKey(null);
+      updateButtons();
       addFlow(`현장장치 연결 ${link ? '복구' : '끊김'}`, link ? 'rx' : 'warn', true);
       break;
     case 'stats': counters = m.counters || counters; serialRtt = m.serial_rtt_ms; break;
@@ -92,25 +205,28 @@ function setLink() {
 // ── 텔레메트리 반영 ─────────────────────────────────────
 function applyTlm(m) {
   tlm = m;
-  const now = performance.now();
+  const now = lastTlmAt = performance.now();
   tlmTimes.push(now);
   while (tlmTimes.length && now - tlmTimes[0] > 1000) tlmTimes.shift();
-  if (m.keys > lastKeys) { keypad.classList.add('hit'); setTimeout(() => keypad.classList.remove('hit'), 140); }
-  lastKeys = m.keys;
   $('dots').textContent = '●'.repeat(Math.min(m.keys, 8)) + '○'.repeat(Math.max(0, 4 - m.keys));
   $('ledG').className = 'led' + (m.led_g ? ' g-on' : '');
   $('ledR').className = 'led' + (m.led_r ? ' r-on' : '');
   $('buzz').className = 'led buzz' + (m.buzzer ? ' on' : '');
+  $('greenText').textContent = m.led_g ? 'ON' : 'OFF';
+  $('redText').textContent = m.led_r ? 'ON' : 'OFF';
   $('buzzText').textContent = m.buzzer ? 'ON' : 'OFF';
+  $('doorText').textContent = m.door_open ? '리드 열림' : '리드 닫힘';
   $('fsmText').textContent = m.fsm;
   fsmBox.querySelectorAll('span').forEach((s) => s.classList.toggle('on', s.dataset.n === m.fsm));
-  const unlocked = m.locked === 0;
-  $('lockText').textContent = m.fsm === 'LOCKOUT' ? '입력 차단' : (unlocked ? '해제' : '잠김');
-  $('lockText').style.color = unlocked ? 'var(--green)' : 'var(--red)';
+  const lockLabels = { LOCKED: '잠금 위치', UNLOCKED: '해제 위치', LOCKOUT: 'PIN 입력 제한',
+    UNLOCKING: '해제 중', LOCKING: '잠금 중', MANUAL: '수동 위치' };
+  $('lockText').textContent = lockLabels[m.fsm] || '—';
+  $('lockText').style.color = m.fsm === 'UNLOCKED' ? 'var(--green)' : m.locked ? 'var(--red)' : 'var(--ink)';
   $('servoCmd').textContent = m.servo;
-  $('distText').textContent = m.dist >= 999 ? '— cm' : `${m.dist} cm`;
+  $('distText').textContent = m.dist >= 999 ? '측정값 없음' : `${m.dist} cm`;
   $('distText').style.color = m.dist <= 50 ? 'var(--amber)' : 'var(--ink)';
-  $('sessText').textContent = m.dist <= 50 ? '접근 감지' : '감지 없음';
+  $('sessText').textContent = m.dist >= 999 ? '' : (m.dist <= 50 ? '접근 감지' : '');
+  $('doorCycle').textContent = describe(m);
   $('nowText').textContent = describe(m);
 }
 
@@ -119,9 +235,16 @@ function describe(m) {
   switch (m.fsm) {
     case 'UNLOCKING': s = `서보 구동 중 — 빗장 해제 (지령 ${m.servo}°)`; break;
     case 'LOCKING': s = `서보 구동 중 — 빗장 잠금 (지령 ${m.servo}°)`; break;
-    case 'UNLOCKED': s = m.door_open ? '열림 — 문짝 열림 (닫히면 재잠금 타이머 시작)' : `열림 — 자동 재잠금까지 ${m.relock_s} s`; break;
+    case 'UNLOCKED':
+      if (simActive) s = '모의 시험 열림 상태';
+      else if (m.door_open) s = '문 열림 · 닫힘 감지 대기';
+      else if (m.relock_wait === 1) s = `해제 · 문을 열지 않으면 ${m.relock_s}초 후 재잠금`;
+      else if (m.relock_wait === 2) s = `문 닫힘 · ${m.relock_s}초 후 자동 잠금`;
+      else s = '해제 위치';
+      break;
+    case 'MANUAL': s = `서보 수동 위치 · ${m.servo}°`; break;
     case 'LOCKOUT': s = '입력 차단 — 키패드 오입력 5회, 원격 제어는 가능'; break;
-    default: s = m.door_open ? '잠김 — 그러나 문짝 열림 감지 (확인 필요)' : '잠김 — 대기';
+    default: s = m.door_open ? '잠금 지령 상태에서 문 열림 감지' : '문 닫힘 · 잠금 위치 지령';
   }
   if (m.keys > 0) s += ` · 키 입력 중 (${m.keys}자리)`;
   if (m.fails > 0) s += ` · 연속 오입력 ${m.fails}/5`;
@@ -153,9 +276,7 @@ function frame(now) {
   const bolt = $('bolt');
   bolt.style.width = (4 + 20 * (1 - disp.servo / 90)).toFixed(1) + 'px';
   bolt.style.background = disp.servo < 45 ? 'var(--red)' : 'var(--green)';
-  $('boltMm').textContent = (2 + 10 * (1 - disp.servo / 90)).toFixed(1);
   $('servoNow').textContent = Math.round(disp.servo);
-  $('doorText').textContent = `문짝 ${tlm && tlm.door_open ? '열림' : '닫힘'} · 리드 스위치 A5`;
   $('person').style.left = Math.round(28 + disp.dist * 0.9) + 'px';
   const beam = $('beam');
   beam.style.width = Math.round(disp.dist * 0.9) + 'px';
@@ -216,6 +337,11 @@ function onRes(m) {
   if (m.raw) mon('rx', m.raw, `응답 — ${m.op} ${m.ok ? 'OK' : 'ERR'} ${m.msg}`, m.rtt_ms != null ? `${m.rtt_ms} ms` : '', !m.ok, m.ts);
   if (mine || m.raw) addFlow(`응답 ${m.op} ${m.ok ? 'OK' : 'ERR'} "${m.msg}"${m.ms != null ? ` · 서버 처리 ${m.ms} ms` : ''}`, m.ok ? 'rx' : 'warn', !mine);
   if (mine) {
+    if ((m.op === 'SIM' || m.op === 'MUTE') && !m.ok) {
+      $('simStatus').textContent = (m.op === 'SIM' && m.msg === 'BUSY')
+        ? '서보를 0°로 잠근 뒤 다시 시작하세요.'
+        : '명령 실패 · ' + m.msg;
+    }
     const total = Math.round(performance.now() - pending.at);
     $('lastCmd').textContent = `${m.op} ${m.ok ? '완료' : '실패'} "${m.msg}" · 클릭→응답 ${total} ms` +
       (m.rtt_ms != null ? ` (시리얼 ${m.rtt_ms} ms)` : '') + (m.by ? ` · ${m.by}` : '');
@@ -228,11 +354,22 @@ function onRes(m) {
 
 function updateButtons() {
   const busy = !!pending && MOTION.has(pending.op);
-  $('btnUnlock').disabled = busy; $('btnLock').disabled = busy;
-  $('jog').disabled = !armed; $('btnJog').disabled = !armed || busy;
-  document.querySelectorAll('.dev').forEach((b) => { b.disabled = !armed; });
+  const canSim = simulationAvailable && mode === 'simulation' && link && ws?.readyState === 1 && !pending;
+  $('simStart').disabled = !canSim || simActive;
+  $('simStop').disabled = !canSim || !simActive;
+  $('simMute').disabled = !canSim;
+  $('simMute').checked = simMuted;
+  $('simIntro').hidden = simActive;
+  $('btnUnlock').disabled = busy || simActive; $('btnLock').disabled = busy || simActive;
+  $('jog').disabled = !armed || simActive; $('btnJog').disabled = !armed || busy || simActive;
+  document.querySelectorAll('.dev').forEach((b) => { b.disabled = !armed || simActive; });
 }
 
+$('developerMode').onclick = () => setMode(mode === 'developer' ? 'overview' : 'developer');
+$('simulationMode').onclick = () => setMode(mode === 'simulation' ? 'overview' : 'simulation');
+$('simStart').onclick = () => sendCmd('SIM', { arg: 'START', confirmed: true });
+$('simStop').onclick = () => sendCmd('SIM', { arg: 'STOP' });
+$('simMute').onchange = (e) => sendCmd('MUTE', { arg: e.target.checked ? 'ON' : 'OFF' });
 $('btnUnlock').onclick = () => sendCmd('UNLOCK');
 $('btnLock').onclick = () => sendCmd('LOCK');
 $('btnPing').onclick = () => sendCmd('PING');
@@ -257,7 +394,7 @@ setInterval(() => {
   const t = tlm || {};
   const c = counters || {};
   const rows = [
-    ['잠금 상태', tlm ? (t.locked ? 'CLOSED' : 'OPEN') : '—', tlm ? (t.locked ? 'bad' : 'ok') : ''],
+    ['잠금 상태', tlm ? t.fsm : '—', ''],
     ['아두이노 상태머신', t.fsm || '—', ''],
     ['서보 지령 / 표시', tlm ? `${t.servo}° / ${Math.round(disp.servo)}°` : '—', ''],
     ['초음파 거리', tlm ? (t.dist >= 999 ? '측정 없음' : `${t.dist} cm`) : '—', t.dist <= 50 ? 'warn' : ''],

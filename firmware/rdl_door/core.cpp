@@ -1,4 +1,5 @@
 #include "core.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,45 +8,59 @@
 static const char* MSG_OPEN = "문 열림";
 static const char* MSG_CLOSED = "문 닫힘";
 
-void RdlCore::begin(uint32_t now, SendFn send, const char* pin) {
+void RdlCore::begin(uint32_t now, SendFn send, const char* pin, bool doorClosed) {
   now_ = now;
   send_ = send;
-  strncpy(pin_, pin, PIN_MAX_LEN);
-  pin_[PIN_MAX_LEN] = '\0';
-  servo_ = target_ = SERVO_LOCK_DEG;   // Fail-secure: 항상 잠금 상태로 시작
+  const size_t pinLength = strlen(pin);
+  memset(pin_, 0, sizeof pin_);
+  if (pinLength >= PIN_MIN_LEN && pinLength <= PIN_MAX_LEN &&
+      strspn(pin, "0123456789") == pinLength) {
+    memcpy(pin_, pin, pinLength);
+  }
+  doorClosed_ = doorClosed;
+  servo_ = target_ = doorClosed ? SERVO_LOCK_DEG : SERVO_UNLOCK_DEG;
+  startUnlockWindow();
   lastStep_ = now;
   lastRes_[0] = '\0';
   lastTlmBody_[0] = '\0';
-  klen_ = 0;
-  keys_[0] = '\0';
-  doorClosedAt_ = now;
+  clearPinInput();
+  doorClosedAt_ = doorOpenSince_ = now;
   evt("SYS", "BOOT");
 }
 
 // ── 출력 ────────────────────────────────────────────────
 Fsm RdlCore::fsm() const {
-  if (lockout_ && servo_ < 45 && target_ < 45) return F_LOCKOUT;
+  if (lockout_ && servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG) return F_LOCKOUT;
   if (target_ > servo_) return F_UNLOCKING;
   if (target_ < servo_) return F_LOCKING;
-  return servo_ >= 45 ? F_UNLOCKED : F_LOCKED;
+  if (servo_ == SERVO_UNLOCK_DEG) return F_UNLOCKED;
+  return servo_ == SERVO_LOCK_DEG ? F_LOCKED : F_MANUAL;
 }
 
 bool RdlCore::ledG() const {
+  if (sim_ != SIM_OFF) {
+    if (sim_ == SIM_GREEN) return true;
+    return (sim_ == SIM_WAIT_REED || (sim_ == SIM_STAR && now_ - simAt_ < 2000)) && ((now_ - simAt_) / 500 % 2 == 0);
+  }
   if (gBlinkUntil_ > now_) return blink(200);
-  Fsm f = fsm();
-  if (f == F_UNLOCKING || f == F_LOCKING) return blink(150);
-  return f == F_UNLOCKED;
+  return servo_ == SERVO_UNLOCK_DEG && target_ == SERVO_UNLOCK_DEG;
 }
 
 bool RdlCore::ledR() const {
+  if (sim_ != SIM_OFF) return sim_ == SIM_READY || sim_ == SIM_RETURN || sim_ == SIM_STOPPING;
   if (rBlinkUntil_ > now_) return blink(200);
-  if (lockout_) return blink(500);
-  if (!doorClosed_ && ajarSent_) return blink(500);
-  Fsm f = fsm();
-  return f == F_LOCKED || f == F_LOCKOUT;
+  if (doorAlert_) return blink(250);
+  return servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG && doorClosed_;
 }
 
 bool RdlCore::buzzer() const {
+  if (muted_) return false;
+  if (sim_ != SIM_OFF) {
+    const uint32_t elapsed = now_ - simAt_;
+    if (sim_ == SIM_ALARM) return (elapsed / 1000) % 2 == 0;
+    return sim_ == SIM_STAR && elapsed >= 2000 && elapsed < 3000;
+  }
+  if (doorAlert_ && ((now_ - doorAlertAt_) / 250) % 2 == 0) return true;
   if (buzzUntil_ > now_) return true;
   if (buzzPatUntil_ > now_) return (((now_ - buzzPatStart_) / 150) & 1) == 0;  // 150 ms 간격 3회
   return false;
@@ -77,15 +92,16 @@ void RdlCore::requestUnlock(Src src, int seq) {
   if (pend_.active) {
     if (src == SRC_REMOTE) { res(seq, "UNLOCK", false, "BUSY"); return; }
     // 현장 개방은 진행 중인 원격 잠금보다 우선한다
-    if (pend_.src == SRC_REMOTE) res(pend_.seq, opName(pend_.op), false, "현장 개방 우선");
+    if (pend_.seq >= 0) res(pend_.seq, opName(pend_.op), false, "현장 개방 우선");
     pend_.active = false;
   }
   if (servo_ == SERVO_UNLOCK_DEG && target_ == SERVO_UNLOCK_DEG) {   // 이미 열림
-    unlockedAt_ = now_;
+    if (!openedSinceUnlock_) startUnlockWindow();
     if (src == SRC_REMOTE) res(seq, "UNLOCK", true, MSG_OPEN);
     else evt("KEYPAD", MSG_OPEN);
     return;
   }
+  startUnlockWindow();
   target_ = SERVO_UNLOCK_DEG;
   pend_.active = true; pend_.src = src; pend_.op = OP_UNLOCK; pend_.seq = seq;
 }
@@ -93,7 +109,7 @@ void RdlCore::requestUnlock(Src src, int seq) {
 void RdlCore::requestLock(Src src, int seq) {
   if (!doorClosed_) {                       // 문짝이 열려 있으면 빗장을 내밀지 않는다
     if (src == SRC_REMOTE) res(seq, "LOCK", false, "문짝 열림");
-    else if (src == SRC_KEYPAD) { evt("KEYPAD", "문짝 열림"); rBlinkUntil_ = now_ + 600; }
+    else if (src == SRC_KEYPAD) evt("KEYPAD", "문짝 열림");
     return;
   }
   if (pend_.active) {
@@ -124,7 +140,7 @@ void RdlCore::complete() {
   } else if (op == OP_SERVO) {
     char v[8];
     snprintf(v, sizeof v, "%d", servo_);
-    if (servo_ >= 45) unlockedAt_ = now_;
+    if (servo_ == SERVO_UNLOCK_DEG) startUnlockWindow();
     res(seq, "SERVO", true, v);
   }
 }
@@ -133,35 +149,45 @@ void RdlCore::complete() {
 void RdlCore::tick(uint32_t now) {
   now_ = now;
 
-  // 1) 서보 램프: SERVO_STEP_MS마다 SERVO_STEP_DEG씩 — 텔레메트리에 중간 각도가 그대로 나간다
+  const bool benchJog = RDL_BENCH_SERVO && pend_.active && pend_.op == OP_SERVO;
+
+  // Evaluate the reed interlock before issuing the next step toward lock.
+  if (sim_ == SIM_OFF && target_ < servo_ && !doorClosed_ && !benchJog) {
+    startUnlockWindow();
+    target_ = SERVO_UNLOCK_DEG;
+    if (pend_.active && pend_.seq >= 0) {
+      res(pend_.seq, opName(pend_.op), false, "문짝 열림");
+    }
+    pend_ = {true, SRC_AUTO, OP_UNLOCK, -1};
+    evt("DOOR", "잠금 중단");
+  }
+
+  // 1) 서보 램프: SERVO_STEP_MS마다 SERVO_STEP_DEG씩
+
   while (now_ - lastStep_ >= SERVO_STEP_MS) {
     lastStep_ += SERVO_STEP_MS;
     if (servo_ < target_) { servo_ += SERVO_STEP_DEG; if (servo_ > target_) servo_ = target_; }
     else if (servo_ > target_) { servo_ -= SERVO_STEP_DEG; if (servo_ < target_) servo_ = target_; }
   }
 
-  // 2) 잠그는 도중 문짝이 열리면 즉시 되돌린다 (빗장-문틀 충돌 방지)
-  if (target_ < servo_ && !doorClosed_) {
-    target_ = SERVO_UNLOCK_DEG;
-    if (pend_.active) {
-      if (pend_.src == SRC_REMOTE) res(pend_.seq, opName(pend_.op), false, "문짝 열림");
-      pend_.active = false;
-    }
-    evt("DOOR", "잠금 중단");
-  }
-
   // 3) 동작 완료
   if (pend_.active && servo_ == target_) complete();
 
-  // 4) 자동 재잠금: 해제 후 RELOCK_MS 경과 + 문짝 닫힘 (문짝이 닫힌 시점부터 다시 셈)
-  if (!pend_.active && unlockedLogical() && doorClosed_ && servo_ == target_) {
-    uint32_t base = unlockedAt_ > doorClosedAt_ ? unlockedAt_ : doorClosedAt_;
-    if (now_ - base >= RELOCK_MS) requestLock(SRC_AUTO, -1);
+  if (sim_ == SIM_OFF) {
+    if (doorAlert_ && now_ - doorAlertAt_ >= DOOR_ALERT_MS) doorAlert_ = false;
+    if ((klen_ || normalPinOverflow_) && now_ - normalPinAt_ >= PIN_IDLE_MS) clearPinInput();
+    if (relockDelay() == 0) requestLock(SRC_AUTO, -1);
   }
+
+  if (sim_ != SIM_OFF) tickSimulation();
 
   // 5) 문짝 장시간 열림
   if (!doorClosed_ && !ajarSent_ && now_ - doorOpenSince_ >= AJAR_MS) {
     ajarSent_ = true;
+    if (sim_ == SIM_OFF) {
+      doorAlertAt_ = now_;
+      doorAlert_ = true;
+    }
     evt("DOOR", "장시간 열림");
   }
 
@@ -202,16 +228,13 @@ void RdlCore::tick(uint32_t now) {
 
 void RdlCore::telemetry(bool force) {
   Fsm f = fsm();
-  unsigned relock = 0;
-  if (f == F_UNLOCKED && doorClosed_ && !pend_.active) {
-    uint32_t base = unlockedAt_ > doorClosedAt_ ? unlockedAt_ : doorClosedAt_;
-    uint32_t el = now_ - base;
-    relock = el >= RELOCK_MS ? 0 : (unsigned)((RELOCK_MS - el + 999) / 1000);
-  }
+  const uint32_t remaining = relockDelay();
+  const unsigned relock = remaining == UINT32_MAX ? 0 : (unsigned)((remaining + 999) / 1000);
+  const unsigned wait = remaining == UINT32_MAX ? 0 : (openedSinceUnlock_ ? 2 : 1);
   char content[64];
-  snprintf(content, sizeof content, "F=%u,L=%u,S=%d,R=%u,D=%d,K=%u,N=%u,T=%u,G=%u,E=%u,B=%u",
-           (unsigned)f, servo_ < 45 ? 1u : 0u, servo_, doorClosed_ ? 0u : 1u, dist_, (unsigned)klen_,
-           (unsigned)fails_, relock, ledG() ? 1u : 0u, ledR() ? 1u : 0u, buzzer() ? 1u : 0u);
+  snprintf(content, sizeof content, "F=%u,L=%u,S=%d,R=%u,D=%d,K=%u,N=%u,T=%u,G=%u,E=%u,B=%u,W=%u",
+           (unsigned)f, servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG ? 1u : 0u, servo_, doorClosed_ ? 0u : 1u, dist_, (unsigned)klen_,
+           (unsigned)fails_, relock, ledG() ? 1u : 0u, ledR() ? 1u : 0u, buzzer() ? 1u : 0u, wait);
   bool changed = strcmp(content, lastTlmBody_) != 0;
   uint32_t since = now_ - lastTlm_;
   if (!(force || forceTlm_ || (changed && since >= TLM_MIN_MS) || since >= TLM_IDLE_MS)) return;
@@ -230,22 +253,254 @@ void RdlCore::telemetry(bool force) {
 void RdlCore::setDoorClosed(bool closed) {
   if (closed == doorClosed_) return;
   doorClosed_ = closed;
-  if (closed) { doorClosedAt_ = now_; ajarSent_ = false; evt("DOOR", "문짝 닫힘"); }
-  else { doorOpenSince_ = now_; evt("DOOR", unlockedLogical() ? "문짝 열림" : "문짝 열림(잠금 중)"); }
+  if (sim_ == SIM_WAIT_REED) {
+    if (!closed) sawReedOpen_ = true;
+    if (closed && sawReedOpen_) sawReedClose_ = true;
+  }
+  forceTlm_ = true;
+  if (closed) {
+    doorClosedAt_ = now_;
+    ajarSent_ = false;
+    doorAlert_ = false;
+    evt("DOOR", "문짝 닫힘");
+  }
+  else {
+    doorOpenSince_ = now_;
+    if (target_ == SERVO_UNLOCK_DEG || servo_ > SERVO_LOCK_DEG) openedSinceUnlock_ = true;
+    if (sim_ == SIM_OFF && servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG) {
+      doorAlertAt_ = now_;
+      doorAlert_ = true;
+      evt("DOOR", "잠금 위치에서 문 열림");
+    } else {
+      evt("DOOR", "문짝 열림");
+    }
+  }
 }
 
-void RdlCore::setDistance(int cm) { dist_ = cm; }
+void RdlCore::startUnlockWindow() {
+  unlockedAt_ = now_;
+  openedSinceUnlock_ = !doorClosed_;
+}
+
+uint32_t RdlCore::relockDelay() const {
+  if (sim_ != SIM_OFF || pend_.active || !doorClosed_ ||
+      servo_ != SERVO_UNLOCK_DEG || target_ != SERVO_UNLOCK_DEG) return UINT32_MAX;
+  const uint32_t timeout = openedSinceUnlock_ ? CLOSED_RELOCK_MS : NO_ENTRY_RELOCK_MS;
+  const uint32_t elapsed = now_ - (openedSinceUnlock_ ? doorClosedAt_ : unlockedAt_);
+  return elapsed >= timeout ? 0 : timeout - elapsed;
+}
+
+void RdlCore::clearPinInput() {
+  memset(keys_, 0, sizeof keys_);
+  klen_ = 0;
+  normalPinOverflow_ = false;
+}
+
+void RdlCore::invalidateDistance() {
+  dist_ = US_INVALID_CM;
+}
+
+void RdlCore::setDistance(int cm) {
+  dist_ = cm;
+}
+
+void RdlCore::configureTestPin(const char* saved, void (*save)(const char*)) {
+  strncpy(testPin_, saved, sizeof testPin_ - 1);
+  saveTestPin_ = save;
+}
+
+void RdlCore::clearSimulationInput() {
+  clearPinInput();
+  prefix_ = 0;
+  collectingPin_ = false;
+  inputOverflow_ = false;
+  inputAt_ = now_;
+}
+
+void RdlCore::setSimulation(Simulation phase, const char* status) {
+  sim_ = phase;
+  simAt_ = now_;
+  if (status) evt("SIM", status);
+}
+
+const char* RdlCore::simulationUnlock() {
+  if (sim_ != SIM_READY || collectingPin_) return "NOT_READY";
+  clearSimulationInput();
+  registrationAllowed_ = false;
+  sawReedOpen_ = !doorClosed_;
+  sawReedClose_ = false;
+  target_ = SERVO_UNLOCK_DEG;
+  invalidateDistance();
+  setSimulation(SIM_WAIT_REED, "WAIT_REED");
+  return 0;
+}
+
+void RdlCore::tickSimulation() {
+  const uint32_t elapsed = now_ - simAt_;
+  const uint32_t idle = now_ - inputAt_;
+  if (simFails_ >= MAX_FAILS && now_ - simBlockedAt_ >= LOCKOUT_MS) simFails_ = 0;
+  if (registrationAllowed_ && now_ - registrationAt_ >= 60000) {
+    registrationAllowed_ = false;
+    if (collectingPin_) clearSimulationInput();
+    evt("SIM", testPin_[0] ? "READY" : "NO_PIN");
+  }
+  if (prefix_ == 1 && idle >= 2000) {
+    clearSimulationInput();
+    if ((sim_ == SIM_READY || sim_ == SIM_OPEN) && doorClosed_) {
+      target_ = SERVO_LOCK_DEG;
+      setSimulation(SIM_STAR, "STAR_LOCK");
+      return;
+    }
+  } else if (idle >= 10000 && (prefix_ || collectingPin_ || klen_ || inputOverflow_)) {
+    const bool wasCollecting = collectingPin_;
+    clearSimulationInput();
+    if (wasCollecting) evt("SIM", "PIN_CANCELLED");
+  }
+  switch (sim_) {
+    case SIM_WAIT_REED:
+      if (sawReedClose_ && servo_ == SERVO_UNLOCK_DEG) setSimulation(SIM_GREEN, "REED_OK");
+      else if (elapsed >= 10000) setSimulation(SIM_ALARM, "REED_TIMEOUT");
+      break;
+    case SIM_GREEN:
+      if (elapsed >= 5000) setSimulation(SIM_OPEN, "OPEN");
+      break;
+    case SIM_ALARM:
+      if (elapsed >= 9000) {
+        target_ = SERVO_LOCK_DEG;
+        setSimulation(SIM_RETURN, "RETURN");
+      }
+      break;
+    case SIM_RETURN:
+      if (servo_ == SERVO_LOCK_DEG) setSimulation(SIM_READY, testPin_[0] ? "READY" : "NO_PIN");
+      break;
+    case SIM_STAR:
+      if (elapsed >= 3000) setSimulation(SIM_DARK, 0);
+      break;
+    case SIM_DARK:
+      if (elapsed >= 500) setSimulation(SIM_READY, testPin_[0] ? "READY" : "NO_PIN");
+      break;
+    case SIM_STOPPING:
+      if (servo_ == SERVO_LOCK_DEG) setSimulation(SIM_OFF, "STOP");
+      break;
+    default: break;
+  }
+}
+
+void RdlCore::simulationKey(char k) {
+  if (sim_ != SIM_READY && sim_ != SIM_OPEN) return;
+  inputAt_ = now_;
+  if (k == '*') {
+    clearSimulationInput();
+    prefix_ = 1;
+    return;
+  }
+  if (prefix_) {
+    if (prefix_ == 1 && k == '2') prefix_ = 2;
+    else if (prefix_ == 2 && k == '3') prefix_ = 3;
+    else {
+      const bool enroll = prefix_ == 3 && k == '#' && registrationAllowed_ && sim_ == SIM_READY;
+      clearSimulationInput();
+      if (enroll) {
+        collectingPin_ = true;
+        evt("SIM", "ENTER_PIN");
+      }
+    }
+    return;
+  }
+  if (sim_ != SIM_READY || (simFails_ >= MAX_FAILS && !collectingPin_)) return;
+  if (k >= '0' && k <= '9') {
+    if (klen_ < sizeof testPin_ - 1) keys_[klen_++] = k;
+    else inputOverflow_ = true;
+    return;
+  }
+  if (k != '#') { clearSimulationInput(); return; }
+
+  if (collectingPin_) {
+    if (klen_ == 0 || inputOverflow_) {
+      klen_ = 0;
+      memset(keys_, 0, sizeof keys_);
+      inputOverflow_ = false;
+      evt("SIM", "PIN_LENGTH");
+      return;
+    }
+    memcpy(testPin_, keys_, sizeof testPin_);
+    if (saveTestPin_) saveTestPin_(testPin_);
+    registrationAllowed_ = false;
+    clearSimulationInput();
+    evt("SIM", "PIN_SAVED");
+    return;
+  }
+
+  uint8_t difference = 0;
+  for (uint8_t i = 0; i < sizeof testPin_; ++i) difference |= keys_[i] ^ testPin_[i];
+  const bool valid = klen_ && !inputOverflow_ && testPin_[0] && difference == 0;
+  clearSimulationInput();
+  if (valid) {
+    simFails_ = 0;
+    if (const char* reason = simulationUnlock()) evt("SIM", reason);
+  } else {
+    if (++simFails_ >= MAX_FAILS) {
+      simBlockedAt_ = now_;
+      evt("SIM", "PIN_BLOCKED");
+    } else {
+      evt("SIM", "PIN_WRONG");
+    }
+  }
+}
+
+void RdlCore::simulationCommand(const char* op, const char* arg, int seq) {
+  if (!RDL_BENCH_SERVO) { res(seq, op, false, "BENCH_ONLY"); return; }
+  if (!strcmp(arg, "START")) {
+    if (sim_ != SIM_OFF || pend_.active || servo_ != SERVO_LOCK_DEG || target_ != servo_) {
+      res(seq, op, false, "BUSY");
+      return;
+    }
+    registrationAllowed_ = true;
+    registrationAt_ = now_;
+    clearSimulationInput();
+    setSimulation(SIM_READY, "START");
+    res(seq, op, true, "START");
+  } else if (!strcmp(arg, "STOP")) {
+    if (sim_ != SIM_OFF) {
+      clearSimulationInput();
+      registrationAllowed_ = false;
+      target_ = SERVO_LOCK_DEG;
+      setSimulation(SIM_STOPPING, "STOPPING");
+    }
+    res(seq, op, true, "STOP");
+  } else if (!strcmp(arg, "RFID")) {
+    const char* reason = simulationUnlock();
+    res(seq, op, !reason, reason ? reason : "WAIT_REED");
+    if (reason && sim_ == SIM_READY) evt("SIM", reason);
+  } else {
+    res(seq, op, false, "ERR_ARG");
+  }
+}
 
 void RdlCore::onKey(char k) {
+  const char* indication = "DIGIT";
+  switch (k) {
+    case '*': indication = "STAR"; break;
+    case '#': indication = "HASH"; break;
+    case 'A': indication = "A"; break;
+    case 'B': indication = "B"; break;
+    case 'C': indication = "C"; break;
+    case 'D': indication = "D"; break;
+    default: if (k < '0' || k > '9') return;
+  }
+  evt("KEYPRESS", indication);
+  if (sim_ != SIM_OFF) { simulationKey(k); return; }
   if (lockout_) { buzzUntil_ = now_ + 300; return; }
   buzzUntil_ = now_ + 40;  // 키 클릭음
   if (k >= '0' && k <= '9') {
+    normalPinAt_ = now_;
     if (klen_ < PIN_MAX_LEN) { keys_[klen_++] = k; keys_[klen_] = '\0'; }
+    else normalPinOverflow_ = true;
     return;
   }
-  if (k == '*') { klen_ = 0; keys_[0] = '\0'; return; }
-  if (k == 'D') { klen_ = 0; keys_[0] = '\0'; requestLock(SRC_KEYPAD, -1); return; }
-  if (k != '#') return;
+  if (k == 'D') { clearPinInput(); requestLock(SRC_KEYPAD, -1); return; }
+  if (k != '#') { clearPinInput(); return; }
+  if (!klen_ && !normalPinOverflow_) return;
 
   // '#': PIN 비교 — 길이와 무관하게 끝까지 비교해 시간 차이를 줄인다
   if (session_) attempts_++;
@@ -256,9 +511,8 @@ void RdlCore::onKey(char k) {
     char b = i < plen ? pin_[i] : 0;
     diff |= (uint8_t)(a ^ b);
   }
-  bool ok = klen_ >= PIN_MIN_LEN && klen_ == plen && diff == 0;
-  memset(keys_, 0, sizeof keys_);
-  klen_ = 0;
+  const bool ok = !normalPinOverflow_ && klen_ >= PIN_MIN_LEN && klen_ == plen && diff == 0;
+  clearPinInput();
   if (ok) {
     fails_ = 0;
     if (session_) sessOk_ = true;
@@ -266,7 +520,6 @@ void RdlCore::onKey(char k) {
     return;
   }
   fails_++;
-  rBlinkUntil_ = now_ + 900;
   buzzPatStart_ = now_;
   buzzPatUntil_ = now_ + 750;
   evt("KEYPAD", "인증 실패");
@@ -297,15 +550,40 @@ void RdlCore::onFrame(char* body) {
   if (seq == lastSeq_ && lastRes_[0]) { if (send_) send_(lastRes_); return; }
   if (pend_.active && pend_.src == SRC_REMOTE && seq == pend_.seq) return;  // 진행 중 — 완료 시 응답
 
+  if (!strcmp(op, "SIM")) {
+    if (n == 4) simulationCommand(op, f[3], seq);
+    else res(seq, op, false, "ERR_ARG");
+    return;
+  }
+  if (!strcmp(op, "MUTE")) {
+    if (n != 4 || (strcmp(f[3], "ON") && strcmp(f[3], "OFF"))) {
+      res(seq, op, false, "ERR_ARG");
+      return;
+    }
+    muted_ = !strcmp(f[3], "ON");
+    evt("SIM", muted_ ? "MUTE_ON" : "MUTE_OFF");
+    res(seq, op, true, f[3]);
+    return;
+  }
+  if (sim_ != SIM_OFF && strcmp(op, "PING") && strcmp(op, "STATUS")) {
+    res(seq, op, false, "SIM_ACTIVE");
+    return;
+  }
+
   if (!strcmp(op, "PING")) { res(seq, "PING", true, "PONG"); return; }
-  if (!strcmp(op, "STATUS")) { res(seq, "STATUS", true, unlockedLogical() ? MSG_OPEN : MSG_CLOSED); return; }
+  if (!strcmp(op, "STATUS")) {
+    const Fsm state = fsm();
+    res(seq, "STATUS", true, state == F_UNLOCKED ? MSG_OPEN :
+        ((state == F_LOCKED || state == F_LOCKOUT) ? MSG_CLOSED : "MOVING_OR_MANUAL"));
+    return;
+  }
   if (!strcmp(op, "UNLOCK")) { requestUnlock(SRC_REMOTE, seq); return; }
   if (!strcmp(op, "LOCK")) { requestLock(SRC_REMOTE, seq); return; }
   if (!strcmp(op, "SERVO") && n >= 4) {
     int deg = atoi(f[3]);
     if (deg < SERVO_LOCK_DEG || deg > SERVO_UNLOCK_DEG) { res(seq, "SERVO", false, "ERR_ARG"); return; }
     if (pend_.active) { res(seq, "SERVO", false, "BUSY"); return; }
-    if (deg < 45 && !doorClosed_) { res(seq, "SERVO", false, "문짝 열림"); return; }
+    if (deg < SERVO_UNLOCK_DEG && !doorClosed_ && !RDL_BENCH_SERVO) { res(seq, "SERVO", false, "문짝 열림"); return; }
     target_ = deg;
     pend_.active = true; pend_.src = SRC_DEV; pend_.op = OP_SERVO; pend_.seq = seq;
     if (servo_ == target_) complete();
