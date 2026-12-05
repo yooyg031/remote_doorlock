@@ -34,17 +34,20 @@ class RdlCore {
   uint8_t fails() const { return fails_; }
 
  private:
-  enum Simulation : uint8_t { SIM_OFF, SIM_READY, SIM_WAIT_REED, SIM_GREEN, SIM_OPEN,
-                              SIM_ALARM, SIM_RETURN, SIM_STAR, SIM_DARK, SIM_STOPPING };
+  enum Simulation : uint8_t { SIM_OFF, SIM_ARMING, SIM_READY, SIM_RELEASING, SIM_WAIT_REED,
+                              SIM_GREEN, SIM_ALARM, SIM_OPEN, SIM_RETURN, SIM_STOPPING };
+  enum AutoCycle : uint8_t { AUTO_IDLE, AUTO_WAIT_OPEN, AUTO_WAIT_CLOSE, AUTO_WAIT_LOCK };
   void tickSimulation();
   void simulationKey(char k);
   void simulationCommand(const char* op, const char* arg, int seq);
   const char* simulationUnlock();
   void clearSimulationInput();
   void setSimulation(Simulation phase, const char* status);
+  void waitForBenchClosure();
 
   void requestUnlock(Src src, int seq);
   void requestLock(Src src, int seq);
+  void playMotionTone(bool opened);
   void complete();
   uint32_t relockDelay() const;
   void startUnlockWindow();
@@ -61,6 +64,8 @@ class RdlCore {
   // 서보
   int servo_ = SERVO_LOCK_DEG, target_ = SERVO_LOCK_DEG;
   uint32_t lastStep_ = 0;
+  bool manualServo_ = false;
+  bool heldLedG_ = false, heldLedR_ = false;
 
   // 진행 중 동작
   struct { bool active; Src src; Op op; int seq; } pend_ = {false, SRC_NONE, OP_NONE, -1};
@@ -70,10 +75,11 @@ class RdlCore {
   char lease_[9] = {};
 
   // 문짝 · 재잠금
-  bool doorClosed_ = true, ajarSent_ = false, openedSinceUnlock_ = false;
+  bool doorClosed_ = true, ajarSent_ = false;
+  AutoCycle autoCycle_ = AUTO_IDLE;
   uint32_t doorAlertAt_ = 0;
   bool doorAlert_ = false;
-  uint32_t unlockedAt_ = 0, doorClosedAt_ = 0, doorOpenSince_ = 0;
+  uint32_t autoAt_ = 0, doorOpenSince_ = 0;
 
   // 키패드
   char keys_[PIN_MAX_LEN + 1];
@@ -86,11 +92,11 @@ class RdlCore {
   // 초음파 세션
   Simulation sim_ = SIM_OFF;
   bool muted_ = false;
-  bool registrationAllowed_ = false, collectingPin_ = false, inputOverflow_ = false;
+  bool collectingPin_ = false, inputOverflow_ = false;
   bool sawReedOpen_ = false, sawReedClose_ = false;
   uint8_t prefix_ = 0, simFails_ = 0;
-  uint32_t simAt_ = 0, inputAt_ = 0, registrationAt_ = 0, simBlockedAt_ = 0;
-  char testPin_[7] = {};
+  uint32_t simAt_ = 0, inputAt_ = 0, simAuthAt_ = 0, simBlockedAt_ = 0;
+  char testPin_[7] = RDL_DEFAULT_PIN;
   void (*saveTestPin_)(const char*) = 0;
 
   int dist_ = US_INVALID_CM;
@@ -100,6 +106,9 @@ class RdlCore {
 
   // 표시
   uint32_t gBlinkUntil_ = 0, rBlinkUntil_ = 0, buzzUntil_ = 0, buzzPatStart_ = 0, buzzPatUntil_ = 0;
+  enum MotionTone : uint8_t { TONE_NONE, TONE_OPEN, TONE_CLOSE };
+  MotionTone motionTone_ = TONE_NONE;
+  uint32_t motionToneAt_ = 0;
 
   // 일련번호 · 텔레메트리
   uint16_t eseq_ = 0, tseq_ = 0;

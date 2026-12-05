@@ -19,18 +19,22 @@ void RdlCore::begin(uint32_t now, SendFn send, const char* pin, bool doorClosed)
   }
   doorClosed_ = doorClosed;
   servo_ = target_ = doorClosed ? SERVO_LOCK_DEG : SERVO_UNLOCK_DEG;
-  startUnlockWindow();
+  manualServo_ = false;
+  motionTone_ = TONE_NONE;
+  autoCycle_ = doorClosed ? AUTO_IDLE : AUTO_WAIT_CLOSE;
+  autoAt_ = now;
   lastStep_ = now;
   lastRes_[0] = '\0';
   lease_[0] = '\0';
   lastTlmBody_[0] = '\0';
   clearPinInput();
-  doorClosedAt_ = doorOpenSince_ = now;
+  doorOpenSince_ = now;
   evt("SYS", "BOOT");
 }
 
 // ── 출력 ────────────────────────────────────────────────
 Fsm RdlCore::fsm() const {
+  if (manualServo_) return F_MANUAL;
   if (lockout_ && servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG) return F_LOCKOUT;
   if (target_ > servo_) return F_UNLOCKING;
   if (target_ < servo_) return F_LOCKING;
@@ -41,15 +45,17 @@ Fsm RdlCore::fsm() const {
 bool RdlCore::ledG() const {
   if (sim_ != SIM_OFF) {
     if (sim_ == SIM_GREEN) return true;
-    return (sim_ == SIM_WAIT_REED || (sim_ == SIM_STAR && now_ - simAt_ < 2000)) && ((now_ - simAt_) / 500 % 2 == 0);
+    return (sim_ == SIM_RELEASING || sim_ == SIM_WAIT_REED) && now_ - simAuthAt_ < BENCH_AUTH_LED_MS;
   }
   if (gBlinkUntil_ > now_) return blink(200);
+  if (manualServo_) return heldLedG_;
   return servo_ == SERVO_UNLOCK_DEG && target_ == SERVO_UNLOCK_DEG;
 }
 
 bool RdlCore::ledR() const {
-  if (sim_ != SIM_OFF) return sim_ == SIM_READY || sim_ == SIM_RETURN || sim_ == SIM_STOPPING;
+  if (sim_ != SIM_OFF) return sim_ == SIM_READY && servo_ == SERVO_LOCK_DEG;
   if (rBlinkUntil_ > now_) return blink(200);
+  if (manualServo_) return heldLedR_;
   if (doorAlert_) return blink(250);
   return servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG && doorClosed_;
 }
@@ -57,14 +63,24 @@ bool RdlCore::ledR() const {
 bool RdlCore::buzzer() const {
   if (sim_ != SIM_OFF) {
     if (muted_) return false;
-    const uint32_t elapsed = now_ - simAt_;
-    if (sim_ == SIM_ALARM) return (elapsed / 1000) % 2 == 0;
-    return sim_ == SIM_STAR && elapsed >= 2000 && elapsed < 3000;
+    if (sim_ == SIM_ALARM) return ((now_ - simAt_) / BENCH_ALARM_ON_MS) % 2 == 0;
   }
   if (doorAlert_ && ((now_ - doorAlertAt_) / 250) % 2 == 0) return true;
+  const uint32_t toneElapsed = now_ - motionToneAt_;
+  if (motionTone_ == TONE_OPEN && toneElapsed < 1000) {
+    if (toneElapsed < 400) return toneElapsed % 200 < 100;
+    return toneElapsed >= 500 && (toneElapsed - 500) % 200 < 100;
+  }
+  if (motionTone_ == TONE_CLOSE && toneElapsed < 700) return toneElapsed % 200 < 100;
+  if (sim_ != SIM_OFF) return false;
   if (buzzUntil_ > now_) return true;
   if (buzzPatUntil_ > now_) return (((now_ - buzzPatStart_) / 150) & 1) == 0;  // 150 ms 간격 3회
   return false;
+}
+
+void RdlCore::playMotionTone(bool opened) {
+  motionTone_ = opened ? TONE_OPEN : TONE_CLOSE;
+  motionToneAt_ = now_;
 }
 
 // ── 송신 도우미 ─────────────────────────────────────────
@@ -91,11 +107,12 @@ static const char* opName(Op op) {
 // ── 개폐 요청 ───────────────────────────────────────────
 void RdlCore::requestUnlock(Src src, int seq) {
   if (pend_.active) {
-    if (src == SRC_REMOTE) { res(seq, "UNLOCK", false, "BUSY"); return; }
+    if (src == SRC_REMOTE && pend_.src != SRC_AUTO) { res(seq, "UNLOCK", false, "BUSY"); return; }
     // 현장 개방은 진행 중인 원격 잠금보다 우선한다
     if (pend_.seq >= 0) res(pend_.seq, opName(pend_.op), false, "현장 개방 우선");
     pend_.active = false;
   }
+  manualServo_ = false;
   if (servo_ == SERVO_UNLOCK_DEG && target_ == SERVO_UNLOCK_DEG) {   // 이미 열림
     startUnlockWindow();  // 새 인증은 닫힌 문에 새 미개방 대기 시간을 준다.
     if (src == SRC_REMOTE) res(seq, "UNLOCK", true, MSG_OPEN);
@@ -117,6 +134,8 @@ void RdlCore::requestLock(Src src, int seq) {
     if (src == SRC_REMOTE) res(seq, "LOCK", false, "BUSY");
     return;
   }
+  manualServo_ = false;
+  autoCycle_ = AUTO_IDLE;
   if (servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG) {       // 이미 잠김
     if (src == SRC_REMOTE) res(seq, "LOCK", true, MSG_CLOSED);
     return;
@@ -131,9 +150,9 @@ void RdlCore::complete() {
   int seq = pend_.seq;
   pend_.active = false;
   if (op == OP_UNLOCK) {
-    unlockedAt_ = now_;
-    if (s == SRC_REMOTE) { res(seq, "UNLOCK", true, MSG_OPEN); buzzUntil_ = now_ + 120; }
-    else if (s == SRC_KEYPAD) { evt("KEYPAD", MSG_OPEN); buzzUntil_ = now_ + 150; }
+    if (autoCycle_ == AUTO_WAIT_OPEN) autoAt_ = now_;
+    if (s == SRC_REMOTE) res(seq, "UNLOCK", true, MSG_OPEN);
+    else if (s == SRC_KEYPAD) evt("KEYPAD", MSG_OPEN);
   } else if (op == OP_LOCK) {
     if (s == SRC_REMOTE) res(seq, "LOCK", true, MSG_CLOSED);
     else if (s == SRC_KEYPAD) evt("KEYPAD", MSG_CLOSED);
@@ -141,7 +160,6 @@ void RdlCore::complete() {
   } else if (op == OP_SERVO) {
     char v[8];
     snprintf(v, sizeof v, "%d", servo_);
-    if (servo_ == SERVO_UNLOCK_DEG) startUnlockWindow();
     res(seq, "SERVO", true, v);
   }
 }
@@ -150,18 +168,11 @@ void RdlCore::complete() {
 void RdlCore::tick(uint32_t now) {
   now_ = now;
 
-  const bool benchJog = RDL_BENCH_SERVO && pend_.active && pend_.op == OP_SERVO;
-
   // Evaluate the reed interlock before issuing the next step toward lock.
-  if (target_ < servo_ && !doorClosed_ && !benchJog) {
+  if (target_ < servo_ && !doorClosed_ && !manualServo_) {
     if (sim_ != SIM_OFF) {
       target_ = SERVO_UNLOCK_DEG;
-      if (sim_ == SIM_STOPPING) {
-        startUnlockWindow();
-        setSimulation(SIM_OFF, "STOP");
-      } else {
-        setSimulation(SIM_OPEN, "OPEN");
-      }
+      if (sim_ == SIM_RETURN) waitForBenchClosure();
     } else {
       startUnlockWindow();
       target_ = SERVO_UNLOCK_DEG;
@@ -175,11 +186,18 @@ void RdlCore::tick(uint32_t now) {
 
   // 1) 서보 램프: SERVO_STEP_MS마다 SERVO_STEP_DEG씩
 
+  const int previousServo = servo_;
   while (now_ - lastStep_ >= SERVO_STEP_MS) {
     lastStep_ += SERVO_STEP_MS;
     if (servo_ < target_) { servo_ += SERVO_STEP_DEG; if (servo_ > target_) servo_ = target_; }
     else if (servo_ > target_) { servo_ -= SERVO_STEP_DEG; if (servo_ < target_) servo_ = target_; }
   }
+  if (!manualServo_ && servo_ != previousServo &&
+      sim_ != SIM_ARMING && sim_ != SIM_STOPPING &&
+      (servo_ == SERVO_UNLOCK_DEG || servo_ == SERVO_LOCK_DEG)) {
+    playMotionTone(servo_ == SERVO_UNLOCK_DEG);
+  }
+  if (motionTone_ != TONE_NONE && now_ - motionToneAt_ >= 1000) motionTone_ = TONE_NONE;
 
   // 3) 동작 완료
   if (pend_.active && servo_ == target_) complete();
@@ -193,7 +211,7 @@ void RdlCore::tick(uint32_t now) {
   if (sim_ != SIM_OFF) tickSimulation();
 
   // 5) 문짝 장시간 열림
-  if (sim_ == SIM_OFF && !doorClosed_ && !ajarSent_ && now_ - doorOpenSince_ >= AJAR_MS) {
+  if (sim_ == SIM_OFF && !manualServo_ && !doorClosed_ && !ajarSent_ && now_ - doorOpenSince_ >= AJAR_MS) {
     ajarSent_ = true;
     doorAlertAt_ = now_;
     doorAlert_ = true;
@@ -239,7 +257,7 @@ void RdlCore::telemetry(bool force) {
   Fsm f = fsm();
   const uint32_t remaining = relockDelay();
   const unsigned relock = remaining == UINT32_MAX ? 0 : (unsigned)((remaining + 999) / 1000);
-  const unsigned wait = remaining == UINT32_MAX ? 0 : (openedSinceUnlock_ ? 2 : 1);
+  const unsigned wait = remaining == UINT32_MAX ? 0 : (autoCycle_ == AUTO_WAIT_LOCK ? 2 : 1);
   char content[64];
   snprintf(content, sizeof content, "F=%u,L=%u,S=%d,R=%u,D=%d,K=%u,N=%u,T=%u,G=%u,E=%u,B=%u,W=%u",
            (unsigned)f, servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG ? 1u : 0u, servo_, doorClosed_ ? 0u : 1u, dist_, (unsigned)klen_,
@@ -262,21 +280,24 @@ void RdlCore::telemetry(bool force) {
 void RdlCore::setDoorClosed(bool closed) {
   if (closed == doorClosed_) return;
   doorClosed_ = closed;
-  if (sim_ == SIM_WAIT_REED) {
-    if (!closed) sawReedOpen_ = true;
+  if (sim_ == SIM_RELEASING || sim_ == SIM_WAIT_REED || sim_ == SIM_ALARM || sim_ == SIM_OPEN) {
+    if (!closed) { sawReedOpen_ = true; sawReedClose_ = false; }
     if (closed && sawReedOpen_) sawReedClose_ = true;
   }
   forceTlm_ = true;
   if (closed) {
-    doorClosedAt_ = now_;
+    if (sim_ == SIM_OFF && autoCycle_ == AUTO_WAIT_CLOSE) {
+      autoCycle_ = AUTO_WAIT_LOCK;
+      autoAt_ = now_;
+    }
     ajarSent_ = false;
     doorAlert_ = false;
     evt("DOOR", "문짝 닫힘");
   }
   else {
     doorOpenSince_ = now_;
-    if (target_ == SERVO_UNLOCK_DEG || servo_ > SERVO_LOCK_DEG) openedSinceUnlock_ = true;
-    if (sim_ == SIM_OFF && servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG) {
+    if (sim_ == SIM_OFF && autoCycle_ != AUTO_IDLE) autoCycle_ = AUTO_WAIT_CLOSE;
+    if (sim_ == SIM_OFF && !manualServo_ && servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG) {
       doorAlertAt_ = now_;
       doorAlert_ = true;
       evt("DOOR", "잠금 위치에서 문 열림");
@@ -287,15 +308,16 @@ void RdlCore::setDoorClosed(bool closed) {
 }
 
 void RdlCore::startUnlockWindow() {
-  unlockedAt_ = now_;
-  openedSinceUnlock_ = !doorClosed_;
+  autoAt_ = now_;
+  autoCycle_ = doorClosed_ ? AUTO_WAIT_OPEN : AUTO_WAIT_CLOSE;
 }
 
 uint32_t RdlCore::relockDelay() const {
-  if (sim_ != SIM_OFF || pend_.active || !doorClosed_ ||
+  if (manualServo_ || sim_ != SIM_OFF || pend_.active || !doorClosed_ ||
       servo_ != SERVO_UNLOCK_DEG || target_ != SERVO_UNLOCK_DEG) return UINT32_MAX;
-  const uint32_t timeout = openedSinceUnlock_ ? CLOSED_RELOCK_MS : NO_ENTRY_RELOCK_MS;
-  const uint32_t elapsed = now_ - (openedSinceUnlock_ ? doorClosedAt_ : unlockedAt_);
+  if (autoCycle_ != AUTO_WAIT_OPEN && autoCycle_ != AUTO_WAIT_LOCK) return UINT32_MAX;
+  const uint32_t timeout = autoCycle_ == AUTO_WAIT_LOCK ? CLOSED_RELOCK_MS : NO_ENTRY_RELOCK_MS;
+  const uint32_t elapsed = now_ - autoAt_;
   return elapsed >= timeout ? 0 : timeout - elapsed;
 }
 
@@ -314,7 +336,7 @@ void RdlCore::setDistance(int cm) {
 }
 
 void RdlCore::configureTestPin(const char* saved, void (*save)(const char*)) {
-  strncpy(testPin_, saved, sizeof testPin_ - 1);
+  if (saved[0]) strncpy(testPin_, saved, sizeof testPin_ - 1);
   saveTestPin_ = save;
 }
 
@@ -339,72 +361,91 @@ void RdlCore::setSimulation(Simulation phase, const char* status) {
 const char* RdlCore::simulationUnlock() {
   if (sim_ != SIM_READY || collectingPin_) return "NOT_READY";
   clearSimulationInput();
-  registrationAllowed_ = false;
   sawReedOpen_ = !doorClosed_;
   sawReedClose_ = false;
   target_ = SERVO_UNLOCK_DEG;
   invalidateDistance();
-  setSimulation(SIM_WAIT_REED, "WAIT_REED");
+  simAuthAt_ = now_;
+  setSimulation(SIM_RELEASING, "WAIT_REED");
   return 0;
+}
+
+void RdlCore::waitForBenchClosure() {
+  sawReedOpen_ = true;
+  sawReedClose_ = false;
+  target_ = SERVO_UNLOCK_DEG;
+  setSimulation(SIM_RELEASING, "WAIT_REED");
 }
 
 void RdlCore::tickSimulation() {
   const uint32_t elapsed = now_ - simAt_;
   const uint32_t idle = now_ - inputAt_;
   if (simFails_ >= MAX_FAILS && now_ - simBlockedAt_ >= LOCKOUT_MS) simFails_ = 0;
-  if (registrationAllowed_ && now_ - registrationAt_ >= 60000) {
-    registrationAllowed_ = false;
-    if (collectingPin_) clearSimulationInput();
-    evt("SIM", testPin_[0] ? "READY" : "NO_PIN");
-  }
-  if (prefix_ == 1 && idle >= 2000) {
-    clearSimulationInput();
-    if ((sim_ == SIM_READY || sim_ == SIM_OPEN) && doorClosed_) {
-      target_ = SERVO_LOCK_DEG;
-      setSimulation(SIM_STAR, "STAR_LOCK");
-      return;
-    }
-  } else if (idle >= 10000 && (prefix_ || collectingPin_ || klen_ || inputOverflow_)) {
+  if (idle >= PIN_IDLE_MS && (prefix_ || collectingPin_ || klen_ || inputOverflow_)) {
     const bool wasCollecting = collectingPin_;
     clearSimulationInput();
     if (wasCollecting) evt("SIM", "PIN_CANCELLED");
   }
   switch (sim_) {
+    case SIM_ARMING:
+      if (doorClosed_ && servo_ == SERVO_LOCK_DEG) setSimulation(SIM_READY, "READY");
+      else target_ = doorClosed_ ? SERVO_LOCK_DEG : SERVO_UNLOCK_DEG;
+      break;
+    case SIM_READY:
+      if (!doorClosed_) {
+        target_ = SERVO_UNLOCK_DEG;
+        clearSimulationInput();
+        setSimulation(SIM_ARMING, "OPEN");
+      }
+      break;
+    case SIM_RELEASING:
+      if (servo_ == SERVO_UNLOCK_DEG) {
+        if (doorClosed_ && sawReedClose_) setSimulation(SIM_GREEN, "REED_OK");
+        else setSimulation(SIM_WAIT_REED, nullptr);
+      }
+      break;
     case SIM_WAIT_REED:
-      if (sawReedClose_ && servo_ == SERVO_UNLOCK_DEG) setSimulation(SIM_GREEN, "REED_OK");
-      else if (elapsed >= 10000) setSimulation(SIM_ALARM, "REED_TIMEOUT");
-      break;
-    case SIM_GREEN:
-      if (elapsed >= 5000) setSimulation(SIM_OPEN, "OPEN");
-      break;
-    case SIM_ALARM:
-      if (elapsed >= 9000) {
+      if (doorClosed_ && sawReedClose_) setSimulation(SIM_GREEN, "REED_OK");
+      else if (elapsed >= BENCH_REED_WAIT_MS) {
         if (doorClosed_) {
           target_ = SERVO_LOCK_DEG;
           setSimulation(SIM_RETURN, "RETURN");
-        } else {
-          setSimulation(SIM_OPEN, "OPEN");
-        }
+        } else setSimulation(SIM_ALARM, "REED_TIMEOUT");
       }
       break;
+    case SIM_GREEN:
+      if (!doorClosed_) waitForBenchClosure();
+      else if (elapsed >= BENCH_CLOSED_LED_MS) {
+        target_ = SERVO_LOCK_DEG;
+        setSimulation(SIM_RETURN, "RETURN");
+      }
+      break;
+    case SIM_ALARM:
+      if (doorClosed_ && sawReedClose_) setSimulation(SIM_GREEN, "REED_OK");
+      else if (elapsed >= BENCH_ALARM_ON_MS * (2 * BENCH_ALARM_COUNT - 1)) {
+        setSimulation(SIM_OPEN, "OPEN");
+      }
+      break;
+    case SIM_OPEN:
+      if (doorClosed_ && sawReedClose_) setSimulation(SIM_GREEN, "REED_OK");
+      break;
     case SIM_RETURN:
-      if (servo_ == SERVO_LOCK_DEG) setSimulation(SIM_READY, testPin_[0] ? "READY" : "NO_PIN");
-      break;
-    case SIM_STAR:
-      if (elapsed >= 3000) setSimulation(SIM_DARK, 0);
-      break;
-    case SIM_DARK:
-      if (elapsed >= 500) setSimulation(SIM_READY, testPin_[0] ? "READY" : "NO_PIN");
+      if (!doorClosed_) waitForBenchClosure();
+      else if (servo_ == SERVO_LOCK_DEG) setSimulation(SIM_READY, "READY");
       break;
     case SIM_STOPPING:
-      if (servo_ == SERVO_LOCK_DEG) setSimulation(SIM_OFF, "STOP");
+      if (servo_ == target_) {
+        if (servo_ == SERVO_LOCK_DEG) autoCycle_ = AUTO_IDLE;
+        else startUnlockWindow();
+        setSimulation(SIM_OFF, "STOP");
+      }
       break;
     default: break;
   }
 }
 
 void RdlCore::simulationKey(char k) {
-  if (sim_ != SIM_READY && sim_ != SIM_OPEN) return;
+  if (sim_ != SIM_READY) return;
   inputAt_ = now_;
   if (k == '*') {
     clearSimulationInput();
@@ -415,7 +456,7 @@ void RdlCore::simulationKey(char k) {
     if (prefix_ == 1 && k == '2') prefix_ = 2;
     else if (prefix_ == 2 && k == '3') prefix_ = 3;
     else {
-      const bool enroll = prefix_ == 3 && k == '#' && registrationAllowed_ && sim_ == SIM_READY;
+      const bool enroll = prefix_ == 3 && k == '#';
       clearSimulationInput();
       if (enroll) {
         collectingPin_ = true;
@@ -424,7 +465,7 @@ void RdlCore::simulationKey(char k) {
     }
     return;
   }
-  if (sim_ != SIM_READY || (simFails_ >= MAX_FAILS && !collectingPin_)) return;
+  if (simFails_ >= MAX_FAILS && !collectingPin_) return;
   if (k >= '0' && k <= '9') {
     if (klen_ < sizeof testPin_ - 1) keys_[klen_++] = k;
     else inputOverflow_ = true;
@@ -442,7 +483,7 @@ void RdlCore::simulationKey(char k) {
     }
     memcpy(testPin_, keys_, sizeof testPin_);
     if (saveTestPin_) saveTestPin_(testPin_);
-    registrationAllowed_ = false;
+    simFails_ = 0;
     clearSimulationInput();
     evt("SIM", "PIN_SAVED");
     return;
@@ -468,27 +509,33 @@ void RdlCore::simulationKey(char k) {
 void RdlCore::simulationCommand(const char* op, const char* arg, int seq) {
   if (!RDL_BENCH_SERVO) { res(seq, op, false, "BENCH_ONLY"); return; }
   if (!strcmp(arg, "START")) {
-    if (sim_ != SIM_OFF || pend_.active || servo_ != SERVO_LOCK_DEG || target_ != servo_) {
+    if (sim_ != SIM_OFF || pend_.active) {
       res(seq, op, false, "BUSY");
       return;
     }
-    registrationAllowed_ = true;
-    registrationAt_ = now_;
+    manualServo_ = false;
+    autoCycle_ = AUTO_IDLE;
+    doorAlert_ = false;
+    motionTone_ = TONE_NONE;
+    simFails_ = 0;
     clearSimulationInput();
-    setSimulation(SIM_READY, "START");
+    target_ = doorClosed_ ? SERVO_LOCK_DEG : SERVO_UNLOCK_DEG;
+    const bool ready = doorClosed_ && servo_ == SERVO_LOCK_DEG;
+    setSimulation(ready ? SIM_READY : SIM_ARMING, "START");
+    evt("SIM", ready ? "READY" : doorClosed_ ? "RETURN" : "OPEN");
     res(seq, op, true, "START");
   } else if (!strcmp(arg, "STOP")) {
     if (sim_ != SIM_OFF) {
       clearSimulationInput();
-      registrationAllowed_ = false;
-      if (!doorClosed_) {
-        target_ = SERVO_UNLOCK_DEG;
-        startUnlockWindow();
+      motionTone_ = TONE_NONE;
+      target_ = doorClosed_ ? SERVO_LOCK_DEG : SERVO_UNLOCK_DEG;
+      if (servo_ == target_) {
+        if (doorClosed_) autoCycle_ = AUTO_IDLE;
+        else startUnlockWindow();
         setSimulation(SIM_OFF, "STOP");
         res(seq, op, true, "STOP");
         return;
       }
-      target_ = SERVO_LOCK_DEG;
       setSimulation(SIM_STOPPING, "STOPPING");
       res(seq, op, true, "STOPPING");
       return;
@@ -504,7 +551,8 @@ void RdlCore::simulationCommand(const char* op, const char* arg, int seq) {
 }
 
 void RdlCore::onKey(char k) {
-  const char* indication = "DIGIT";
+  const char digit[] = {k, '\0'};
+  const char* indication = digit;
   switch (k) {
     case '*': indication = "STAR"; break;
     case '#': indication = "HASH"; break;
@@ -593,7 +641,8 @@ void RdlCore::onFrame(char* body, uint32_t receivedAt) {
     return;
   }
   if (!strcmp(op, "UNLOCK") || !strcmp(op, "LOCK") || !strcmp(op, "SERVO") || !strcmp(op, "SIM")) {
-    const uint8_t expected = (!strcmp(op, "UNLOCK") || !strcmp(op, "LOCK")) ? 4 : 5;
+    const bool servoTone = !strcmp(op, "SERVO") && n == 6 && !strcmp(f[4], "BEEP");
+    const uint8_t expected = (!strcmp(op, "UNLOCK") || !strcmp(op, "LOCK")) ? 4 : servoTone ? 6 : 5;
     if (n != expected || !lease_[0] || strcmp(f[n - 1], lease_) || receivedAt - leaseAt_ >= CONTROL_LEASE_MS) {
       res(seq, op, false, "ERR_STALE");
       return;
@@ -618,7 +667,7 @@ void RdlCore::onFrame(char* body, uint32_t receivedAt) {
     res(seq, op, true, f[3]);
     return;
   }
-  if (sim_ != SIM_OFF && strcmp(op, "PING") && strcmp(op, "STATUS")) {
+  if (sim_ != SIM_OFF && strcmp(op, "PING") && strcmp(op, "STATUS") && strcmp(op, "SERVO")) {
     res(seq, op, false, "SIM_ACTIVE");
     return;
   }
@@ -633,11 +682,31 @@ void RdlCore::onFrame(char* body, uint32_t receivedAt) {
   if (!strcmp(op, "UNLOCK")) { requestUnlock(SRC_REMOTE, seq); return; }
   if (!strcmp(op, "LOCK")) { requestLock(SRC_REMOTE, seq); return; }
   if (!strcmp(op, "SERVO") && n >= 4) {
-    int deg = atoi(f[3]);
-    if (deg < SERVO_LOCK_DEG || deg > SERVO_UNLOCK_DEG) { res(seq, "SERVO", false, "ERR_ARG"); return; }
-    if (pend_.active) { res(seq, "SERVO", false, "BUSY"); return; }
-    if (deg < SERVO_UNLOCK_DEG && !doorClosed_ && !RDL_BENCH_SERVO) { res(seq, "SERVO", false, "문짝 열림"); return; }
-    target_ = deg;
+    const size_t len = strlen(f[3]);
+    if (!len || len > 2 || strspn(f[3], "0123456789") != len) {
+      res(seq, "SERVO", false, "ERR_ARG"); return;
+    }
+    const int deg = atoi(f[3]);
+    if (deg > SERVO_UNLOCK_DEG || (n == 5 && deg != SERVO_LOCK_DEG && deg != SERVO_UNLOCK_DEG)) {
+      res(seq, "SERVO", false, "ERR_ARG"); return;
+    }
+    if (sim_ != SIM_OFF) {
+      clearSimulationInput();
+      setSimulation(SIM_OFF, "STOP");
+    }
+    if (pend_.active && pend_.seq >= 0) {
+      res(pend_.seq, opName(pend_.op), false, "직접 제어 우선");
+    }
+    if (!manualServo_) {
+      heldLedG_ = servo_ == SERVO_UNLOCK_DEG && target_ == servo_;
+      heldLedR_ = servo_ == SERVO_LOCK_DEG && target_ == servo_ && doorClosed_;
+      doorAlert_ = false;
+      manualServo_ = true;
+    }
+    autoCycle_ = AUTO_IDLE;
+    motionTone_ = TONE_NONE;
+    servo_ = target_ = deg;
+    if (n == 5) playMotionTone(deg == SERVO_UNLOCK_DEG);
     pend_.active = true; pend_.src = SRC_DEV; pend_.op = OP_SERVO; pend_.seq = seq;
     if (servo_ == target_) complete();
     return;

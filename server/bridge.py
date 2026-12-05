@@ -202,7 +202,8 @@ class SerialBridge:
                 self.counters.cs_errors += 1
             else:
                 self.counters.fmt_errors += 1
-            self.on_message({"t": "raw", "dir": "rx", "raw": raw, "err": e.code, "ts": time.time()})
+            safe_raw = "[KEYPRESS]" if b",KEYPRESS," in line else raw
+            self.on_message({"t": "raw", "dir": "rx", "raw": safe_raw, "err": e.code, "ts": time.time()})
             return
         self.counters.rx_frames += 1
         self.link.last_rx = t

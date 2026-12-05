@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 
 from server.auth import hash_password
 from server.config import Settings
-from server.rfid_test import Rc522, RfidTest, parse_allowed_uids
+from server.rfid_test import Rc522, RfidTest
 
 
 class FakeSpi:
@@ -67,13 +67,6 @@ def test_rc522_selects_complete_uid_and_checks_crc(monkeypatch, uid):
     assert reader.read_uid() == uid.hex().upper()
     responses[next(reversed(responses))] = b"\x08\x00\x00"
     assert reader.read_uid() is None
-
-
-def test_rfid_uid_configuration_rejects_invalid_values():
-    assert parse_allowed_uids(" 0123abcd, 01020304050607 ") == {"0123ABCD", "01020304050607"}
-    assert not parse_allowed_uids(" ")
-    with pytest.raises(ValueError):
-        parse_allowed_uids("0123XYZ0")
 
 
 def test_rfid_retries_a_failed_read_and_reports_once_per_presentation(monkeypatch):
@@ -137,7 +130,7 @@ def test_bridge_ignores_mismatched_responses_and_cancels_requests_on_reconnect(m
     asyncio.run(run())
 
 
-def test_normal_rfid_only_sends_unlock_for_registered_uid(tmp_path, monkeypatch):
+def test_normal_rfid_presence_sends_unlock_without_reading_uid(tmp_path, monkeypatch):
     from server.app import create_app
     from server.bridge import SerialBridge
     from server.store import Store
@@ -159,6 +152,7 @@ def test_normal_rfid_only_sends_unlock_for_registered_uid(tmp_path, monkeypatch)
         return {"ok": True}
 
     def start_reader(self):
+        assert not self._read_uid
         taps.append(self._on_present)
 
     taps = []
@@ -167,24 +161,18 @@ def test_normal_rfid_only_sends_unlock_for_registered_uid(tmp_path, monkeypatch)
     monkeypatch.setattr(SerialBridge, "command", command)
     monkeypatch.setattr(RfidTest, "start", start_reader)
     monkeypatch.setattr(RfidTest, "stop", lambda self: None)
-    settings = Settings(rfid_allowed_uids="01020304", login_required=True, secret_key="test-session", camera="none",
+    settings = Settings(login_required=True, secret_key="test-session", camera="none",
                         db_path=str(tmp_path / "test.db"), cookie_secure=False,
                         admin_pass_hash=hash_password("test-only", 1))
     with TestClient(create_app(settings)) as client:
         assert client.get("/api/health").status_code == 401
         client.post("/login", data={"username": "admin", "password": "test-only"})
-        taps[0]("01020305")
-        assert completed.wait(2)
-        assert not commands
-        completed.clear()
-        taps[0]("01020304")
+        taps[0](None)
         assert completed.wait(2)
         assert commands == ["UNLOCK"]
         rfid = client.get("/api/health").json()["rfid"]
         assert rfid["enabled"] and rfid["last_result"]["code"] == "commanded"
-        assert "01020304" not in str(rfid)
-    assert [event[2] for event in events] == [False, True]
-    assert all("01020304" not in event[1] for event in events)
+    assert [event[2] for event in events] == [True]
 
 
 def test_dashboard_and_rfid_route_require_login(tmp_path, monkeypatch):

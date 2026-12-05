@@ -111,7 +111,28 @@ int main() {
   c.setDoorClosed(false); run(CLOSED_RELOCK_MS + 400);
   CHECK(c.servoDeg() == 90, "reopening before expiry clears the closing countdown");
   c.setDoorClosed(true); run(CLOSED_RELOCK_MS + 400);
-  CHECK(c.servoDeg() == 0 && c.ledR() && !c.buzzer(), "fresh closure safely re-locks and clears warning");
+  run(700);
+  CHECK(c.servoDeg() == 0 && c.ledR() && !c.buzzer(), "fresh closure re-locks and its tone finishes");
+
+  reset();
+  cmd("CMD,024,UNLOCK"); run(300);
+  bool openTone = true;
+  for (uint32_t ms = 0; ms <= 1000; ++ms) {
+    const bool expected = ms < 100 || (ms >= 200 && ms < 300) ||
+        (ms >= 500 && ms < 600) || (ms >= 700 && ms < 800) || (ms >= 900 && ms < 1000);
+    openTone &= c.buzzer() == expected;
+    run(1);
+  }
+  CHECK(openTone, "opening produces two plus three 100 ms pulses");
+  cmd("CMD,025,SERVO,0,BEEP");
+  bool closeTone = true;
+  for (uint32_t ms = 0; ms <= 700; ++ms) {
+    closeTone &= c.buzzer() == (ms < 700 && ms % 200 < 100);
+    run(1);
+  }
+  CHECK(closeTone, "developer lock button produces four 100 ms pulses");
+  cmd("CMD,026,SERVO,45"); run(1);
+  CHECK(!c.buzzer() && c.servoDeg() == 45, "direct angle application is silent");
 
   reset();
   keys("12"); run(PIN_IDLE_MS); keys("34#"); run(400);
@@ -187,14 +208,29 @@ int main() {
   CHECK(c.servoDeg() == 90 && c.ledG() && !c.ledR(), "servo at 90: green");
   c.setDoorClosed(false);
   cmd("CMD,071,SERVO,0"); run(450);
-#if RDL_BENCH_SERVO
-  CHECK(c.servoDeg() == 0 && has("RES,071,SERVO,OK,0"), "bench jog with open reed");
-#else
-  CHECK(c.servoDeg() == 90 && has("RES,071,SERVO,ERR"), "normal jog guard");
-#endif
+  CHECK(c.servoDeg() == 0 && c.fsm() == F_MANUAL && has("RES,071,SERVO,OK,0"),
+        "direct servo reaches target with open reed");
+  CHECK(c.ledG() && !c.ledR(), "direct servo preserves automatic LED indication");
+  cmd("CMD,072,LOCK"); run(50);
+  CHECK(has("RES,072,LOCK,ERR") && c.fsm() == F_MANUAL, "normal lock still checks the reed");
+  c.setDoorClosed(true);
+  cmd("CMD,073,SERVO,90"); run(400);
+  c.setDoorClosed(false); run(100);
+  c.setDoorClosed(true); run(NO_ENTRY_RELOCK_MS + 400);
+  CHECK(c.servoDeg() == 90 && c.fsm() == F_MANUAL, "manual 90 holds through reed changes and relock timeout");
+  cmd("CMD,074,UNLOCK"); run(NO_ENTRY_RELOCK_MS + 400);
+  CHECK(c.fsm() == F_LOCKED, "authenticated remote unlock resumes normal relocking from manual 90");
+  cmd("CMD,075,SERVO,45"); run(200);
+  keys(RDL_DEVICE_PIN "#"); run(400);
+  CHECK(c.fsm() == F_UNLOCKED && c.servoDeg() == 90, "initial keypad PIN resumes automatic opening");
+  cmd("CMD,076,SERVO,45"); run(50);
+  c.setDoorClosed(false); run(400);
+  CHECK(c.servoDeg() == 45 && has("RES,076,SERVO,OK,45"), "reed transition does not interrupt direct motion");
+  cmd("CMD,077,SERVO,abc"); run(400);
+  CHECK(c.servoDeg() == 45 && has("RES,077,SERVO,ERR,ERR_ARG"), "nonnumeric angle is rejected");
   reset();
   c.onKey('9');
-  CHECK(has("KEYPRESS,DIGIT") && !has("KEYPRESS,9"), "PIN digits are masked");
+  CHECK(has("KEYPRESS,9"), "numeric key identity is available to the panel");
   c.onKey('*');
   CHECK(has("KEYPRESS,STAR"), "asterisk sent in protocol-safe form");
 
@@ -210,42 +246,49 @@ int main() {
   keys("029187#"); run(300);
   CHECK(c.servoDeg() == 90 && c.ledG() && !c.ledR(), "valid PIN works at 150 cm");
   run(200);
-  CHECK(!c.ledG(), "green toggles every 500 ms during reed wait");
+  CHECK(!c.ledG(), "authentication indication finishes after 500 ms");
   CHECK(!has("SIM,REED_OK"), "already closed reed needs a new closure");
   c.setDoorClosed(false); run(1);
   c.setDoorClosed(true); run(1);
   CHECK(c.ledG() && has("SIM,REED_OK"), "reed closure starts solid green");
-  run(4999);
+  run(BENCH_CLOSED_LED_MS - 1);
   CHECK(c.ledG(), "solid green lasts full 5 seconds");
   run(1);
   CHECK(!c.ledG() && !c.ledR(), "green turns off after five seconds");
-  c.onKey('*'); run(1900); c.onKey('A'); run(800);
-  CHECK(c.servoDeg() == 90, "additional key prevents standalone star");
-  c.onKey('*'); run(2000);
-  CHECK(c.ledG() && !c.buzzer(), "standalone star starts two seconds of green flashing");
-  run(2000);
-  CHECK(c.servoDeg() == 0 && c.buzzer() && !c.ledG(), "star lock has a one-second buzzer");
-  run(1000);
-  CHECK(!c.buzzer() && !c.ledG() && !c.ledR(), "star lock has an all-off interval");
-  run(500);
-  CHECK(c.ledR() && c.servoDeg() == 0, "red returns in idle lock state");
+  run(300);
+  CHECK(c.ledR() && c.servoDeg() == 0 && c.buzzer(), "bench automatically locks after green and plays its closing tone");
+  run(700);
+  c.onKey('*'); run(2500);
+  CHECK(c.ledR() && c.servoDeg() == 0 && !c.buzzer(), "standalone star never moves the servo");
   c.invalidateDistance();
   cmd("CMD,082,SIM,RFID");
   run(300);
-  CHECK(c.servoDeg() == 90 && has("SIM,OK,WAIT_REED"), "RFID works with no distance");
-  run(9700);
+  CHECK(c.servoDeg() == 90 && has("SIM,OK,WAIT_REED") && c.buzzer(), "RFID works with no distance and plays its opening tone");
+  run(BENCH_REED_WAIT_MS + 300);
+  CHECK(c.servoDeg() == 0 && c.ledR() && !has("SIM,REED_TIMEOUT"), "unopened door quietly returns to lock");
+  cmd("CMD,181,SIM,RFID"); run(300);
+  c.setDoorClosed(false); run(BENCH_REED_WAIT_MS);
   CHECK(has("SIM,REED_TIMEOUT") && c.buzzer(), "alarm starts after 10 seconds");
-  for (int pulse = 1; pulse <= 5; ++pulse) {
+  for (int pulse = 1; pulse <= BENCH_ALARM_COUNT; ++pulse) {
     CHECK(c.buzzer(), "timeout buzzer pulse is on");
     run(1000);
     CHECK(!c.buzzer(), "timeout buzzer pulse ends after one second");
-    if (pulse < 5) run(1000);
+    if (pulse < BENCH_ALARM_COUNT) run(1000);
   }
-  run(300);
-  CHECK(c.ledR() && c.servoDeg() == 0, "fifth pulse ends and servo returns to idle");
+  CHECK(c.servoDeg() == 90 && !c.ledR(), "alarm ends while the open door stays unlocked");
+  c.setDoorClosed(true); run(1);
+  CHECK(c.ledG(), "late closure starts the same green confirmation");
+  run(BENCH_CLOSED_LED_MS);
+  run(100);
+  c.setDoorClosed(false); run(350);
+  CHECK(c.servoDeg() == 90, "reopening during bench lock retracts the servo");
+  c.setDoorClosed(true); run(BENCH_CLOSED_LED_MS + 320);
+  CHECK(c.ledR() && c.servoDeg() == 0, "second closure automatically returns to bench ready");
   cmd("CMD,083,MUTE,ON");
-  cmd("CMD,084,SIM,RFID"); run(10000);
+  cmd("CMD,084,SIM,RFID"); run(300);
+  c.setDoorClosed(false); run(BENCH_REED_WAIT_MS);
   CHECK(!c.buzzer(), "mute suppresses timeout buzzer");
+  c.setDoorClosed(true); run(1);
   cmd("CMD,085,SIM,STOP"); run(350);
   CHECK(c.servoDeg() == 0 && has("SIM,STOP"), "ending simulation restores normal path");
   cmd("CMD,086,BUZZ,300");
@@ -254,9 +297,15 @@ int main() {
   CHECK(has("RES,087,MUTE,ERR,SIM_INACTIVE"), "normal mode rejects simulation mute");
 
   reset();
+  c.setDoorClosed(false);
   cmd("CMD,088,SIM,START");
+  run(350);
+  CHECK(has("RES,088,SIM,OK,START") && c.servoDeg() == 90 && !c.ledR(),
+        "starting bench from an open reed waits at the unlocked position");
+  c.setDoorClosed(true); run(350);
+  CHECK(c.ledR() && c.servoDeg() == 0, "bench startup reaches ready after safe closure");
   cmd("CMD,089,SIM,RFID"); run(300);
-  c.setDoorClosed(false); run(19000);
+  c.setDoorClosed(false); run(BENCH_REED_WAIT_MS + 9000);
   CHECK(c.servoDeg() == 90, "simulation timeout leaves an open door unlocked");
   run(AJAR_MS);
   cmd("CMD,090,SIM,STOP"); run(10);

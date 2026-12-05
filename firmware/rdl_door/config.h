@@ -49,18 +49,19 @@
 #define AJAR_MS             60000UL    // 문짝 장시간 열림 경고
 #define LOCKOUT_MS          30000UL    // 오입력 차단 시간
 #define MAX_FAILS           5          // 연속 실패 허용 횟수
+#define BENCH_AUTH_LED_MS   500UL
+#define BENCH_REED_WAIT_MS  10000UL
+#define BENCH_CLOSED_LED_MS 5000UL
+#define BENCH_ALARM_ON_MS   1000UL
+#define BENCH_ALARM_COUNT   5
 
 // ── 키패드 ──────────────────────────────────────────────
 #define PIN_MIN_LEN         4
 #define PIN_MAX_LEN         8
-// 초기 비밀번호. 실제 사용 전에 반드시 바꾼다 (저장소에 실 PIN을 올리지 않는다).
-#define RDL_DEFAULT_PIN     "1234"     // Simulator and bench build only
+// 시제품 초기 PIN. 개인 PIN은 빌드 환경에서 RDL_DEVICE_PIN으로 지정한다.
+#define RDL_DEFAULT_PIN     "1234"
 #ifndef RDL_DEVICE_PIN
-#if RDL_BENCH_SERVO
 #define RDL_DEVICE_PIN      RDL_DEFAULT_PIN
-#else
-#define RDL_DEVICE_PIN      ""         // Local PIN stays disabled until explicitly provisioned
-#endif
 #endif
 
 // ── 초음파 세션 (cm, ms) ────────────────────────────────

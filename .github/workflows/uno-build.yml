@@ -1,0 +1,50 @@
+name: Arduino Uno builds
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: normal
+            bench: 0
+          - mode: bench
+            bench: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: '1.6.0'
+      - name: Install AVR core and libraries
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr@1.8.8
+          arduino-cli lib install Keypad@3.1.1 Servo@1.3.0
+      - name: Test firmware core
+        env:
+          BENCH: ${{ matrix.bench }}
+        run: make -C firmware test CXX="g++ -DRDL_BENCH_SERVO=$BENCH"
+      - name: Build Uno firmware
+        env:
+          MODE: ${{ matrix.mode }}
+          BENCH: ${{ matrix.bench }}
+        run: |
+          arduino-cli compile --fqbn arduino:avr:uno \
+            --build-property "compiler.cpp.extra_flags=-DRDL_BENCH_SERVO=$BENCH" \
+            --output-dir "build/$MODE" firmware/rdl_door
+          (cd "build/$MODE" && sha256sum rdl_door.ino.hex > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rdl-uno-${{ matrix.mode }}
+          path: |
+            build/${{ matrix.mode }}/rdl_door.ino.hex
+            build/${{ matrix.mode }}/SHA256SUMS
+          if-no-files-found: error

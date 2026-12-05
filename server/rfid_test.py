@@ -1,19 +1,9 @@
 """RC522 presence and ISO 14443-A UID selection over SPI0 CE0."""
 from __future__ import annotations
 
-import re
 import time
 from queue import Empty, Queue
 from threading import Event, Thread
-
-
-def parse_allowed_uids(value: str) -> frozenset[str]:
-    if not value.strip():
-        return frozenset()
-    uids = frozenset(item.strip().upper() for item in value.split(","))
-    if any(len(uid) not in (8, 14, 20) or not re.fullmatch(r"[0-9A-F]+", uid) for uid in uids):
-        raise ValueError("RDL_RFID_ALLOWED_UIDS에는 4·7·10바이트 카드 UID를 16진수로 입력하세요.")
-    return uids
 
 
 class Rc522:

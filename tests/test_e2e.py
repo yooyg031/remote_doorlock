@@ -8,8 +8,14 @@ from starlette.websockets import WebSocketDisconnect
 from server.app import create_app
 from server.auth import hash_password
 from server.config import Settings
+from server.rfid_test import RfidTest
 
 PW = "test-pass-1234"
+
+@pytest.fixture(autouse=True)
+def isolate_physical_reader(monkeypatch):
+    monkeypatch.setattr(RfidTest, "start", lambda self: None)
+    monkeypatch.setattr(RfidTest, "stop", lambda self: None)
 
 
 def make_app(tmp_path, port, login=True):
@@ -134,14 +140,18 @@ def test_twin_control_flow(sim, tmp_path):
             assert not res["ok"] and "인터록" in res["msg"]
             ws.send_json({"t": "arm", "on": True})
             wait(ws, lambda m: m["t"] == "armed" and m["on"])
+            sim.send("door open")
+            wait(ws, lambda m: m["t"] == "tlm" and m["door_open"])
             ws.send_json({"t": "cmd", "id": "d2", "op": "SERVO", "arg": 45})
             res = wait(ws, lambda m: m["t"] == "res" and m.get("id") == "d2")
             assert res["ok"] and res["msg"] == "45"
 
             # 현장 키패드 (시뮬레이터 입력) → 이벤트
             ws.send_json({"t": "cmd", "id": "a3", "op": "LOCK"})
-            wait(ws, lambda m: m["t"] == "res" and m.get("id") == "a3")
+            res = wait(ws, lambda m: m["t"] == "res" and m.get("id") == "a3")
+            assert res["ok"] and res["msg"] == "0"
             sim.send("key 1234#")
+            wait(ws, lambda m: m["t"] == "key" and m["key"] == "1")
             wait(ws, lambda m: m["t"] == "evt" and m["src"] == "KEYPAD" and m["msg"] == "문 열림", timeout=5)
 
             # 지연 측정
@@ -151,6 +161,7 @@ def test_twin_control_flow(sim, tmp_path):
         time.sleep(0.3)
         logs = c.get("/api/logs?limit=200").json()
         msgs = [r["msg"] for r in logs]
+        assert all(r["src"] != "KEYPRESS" for r in logs)
         assert any("UNLOCK" in m and "문 열림" in m for m in msgs)
         assert any(m == "문짝 열림" for m in msgs)
         h = c.get("/api/health").json()
