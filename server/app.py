@@ -208,8 +208,12 @@ def create_app(settings: Settings) -> FastAPI:
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     app.state.bridge, app.state.store, app.state.hub = bridge, store, hub
 
+    # DCR-002: 로그인을 끄면(기본) 모든 접속을 'web' 사용자로 본다.
+    # 노출 범위는 127.0.0.1 바인딩 + tailscale serve(tailnet 기기만)로 제한하고, 개발자 명령 인터록은 그대로 둔다.
+    anon = None if settings.login_required else "web"
+
     def user_of(req) -> str | None:
-        return req.session.get("user")
+        return req.session.get("user") or anon
 
     # ── 페이지 · 로그인 ────────────────────────────────
     @app.get("/")
@@ -220,10 +224,14 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/login")
     async def login_page():
+        if not settings.login_required:
+            return RedirectResponse("/", status_code=303)
         return FileResponse(STATIC / "login.html", headers={"Cache-Control": "no-store"})
 
     @app.post("/login")
     async def login(request: Request, username: str = Form(...), password: str = Form(...)):
+        if not settings.login_required:
+            return RedirectResponse("/", status_code=303)
         ip = client_ip(request)
         if limiter.blocked(ip):
             store.add("AUTH", "auth", "로그인 차단(시도 초과)", False, username[:32], ip)
@@ -242,7 +250,7 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/logout")
     async def logout(request: Request):
         request.session.clear()
-        return RedirectResponse("/login", status_code=303)
+        return RedirectResponse("/login" if settings.login_required else "/", status_code=303)
 
     # ── 영상 ───────────────────────────────────────────
     @app.get("/stream.mjpg")
@@ -383,7 +391,7 @@ def create_app(settings: Settings) -> FastAPI:
         if origin and urlparse(origin).netloc != ws.headers.get("host"):
             await ws.close(code=4403)                  # 다른 사이트에서 연 연결 차단
             return
-        user = ws.session.get("user") if "session" in ws.scope else None
+        user = (ws.session.get("user") if "session" in ws.scope else None) or anon
         if not user:
             await ws.close(code=4401)
             return
@@ -394,8 +402,8 @@ def create_app(settings: Settings) -> FastAPI:
         hub.send(c, {"t": "hello", "user": user, "via": via_of(ip), "version": __version__,
                      "tlm": state["tlm"], "link": bridge.link.up, "baud": settings.baud,
                      "counters": bridge.counters.as_dict(), "serial_rtt_ms": bridge.link.serial_rtt_ms,
-                     "camera": camera.available, "hardware_test": settings.hardware_test, "login": True,
-                     "simulation": dict(simulation), "ts": time.time()})
+                     "camera": camera.available, "hardware_test": settings.hardware_test,
+                     "simulation": dict(simulation), "login": settings.login_required, "ts": time.time()})
         try:
             while True:
                 try:

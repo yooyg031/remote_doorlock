@@ -20,6 +20,7 @@
 - 개발규격서(RDL_v0.5)와 다른 결정을 하면 `docs/설계변경이력.md`에 DCR 번호로 기록하고, `docs/progress.json`의 `changes`에도 같은 내용을 넣는다. 주간 보고서 9장에 자동으로 들어간다.
 - 최종보고서에는 `docs/설계변경이력.md`의 표와 사유를 그대로 옮긴다.
 - 현재 기록: **DCR-001** 웹 서버 Flask → FastAPI (디지털 트윈 WebSocket·지연 최소화). 서버는 FastAPI로 계속 개발한다.
+- **DCR-002** 웹 로그인 화면 제거 — 주소를 열면 바로 트윈 화면 (`RDL_LOGIN_REQUIRED=false` 기본). 웹 계정을 추가하지 않는다. 접속 제한은 127.0.0.1 바인딩 + tailscale serve, 개발자 명령 인터록은 유지.
 
 ## 작업 후 반드시 실행
 ```bash

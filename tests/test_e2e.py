@@ -10,8 +10,8 @@ from server.config import Settings
 PW = "test-pass-1234"
 
 
-def make_app(tmp_path, port):
-    s = Settings(serial_port=port, secret_key="x" * 32, admin_user="admin",
+def make_app(tmp_path, port, login=True):
+    s = Settings(serial_port=port, secret_key="x" * 32, admin_user="admin", login_required=login,
                  admin_pass_hash=hash_password(PW, 1000), db_path=str(tmp_path / "rdl.db"),
                  camera="none", cookie_secure=False, boot_wait_s=0.5, ping_interval_s=1.0)
     return create_app(s)
@@ -38,6 +38,26 @@ def test_auth_required(sim, tmp_path):
             c.post("/login", data={"username": "admin", "password": "wrong"}, follow_redirects=False)
         r = c.post("/login", data={"username": "admin", "password": PW}, follow_redirects=False)
         assert r.headers["location"] == "/login?e=locked"   # 5회 실패 후 차단
+
+
+def test_no_login_mode_opens_twin_directly(sim, tmp_path):
+    # DCR-002: 로그인을 끄면(기본) 주소를 열자마자 트윈 화면, WebSocket·API도 바로 사용
+    with TestClient(make_app(tmp_path, sim.port, login=False)) as c:
+        r = c.get("/", follow_redirects=False)
+        assert r.status_code == 200 and "RDL" in r.text
+        assert c.get("/login", follow_redirects=False).headers["location"] == "/"
+        assert c.get("/api/health").status_code == 200
+        with c.websocket_connect("/ws") as ws:
+            hello = ws.receive_json()
+            assert hello["t"] == "hello" and hello["login"] is False and hello["user"] == "web"
+            wait(ws, lambda m: m["t"] == "tlm")
+            ws.send_json({"t": "cmd", "id": "n1", "op": "UNLOCK"})
+            res = wait(ws, lambda m: m["t"] == "res" and m.get("id") == "n1")
+            assert res["ok"] and res["by"] == "web"
+            # 개발자 명령 인터록은 로그인과 관계없이 유지
+            ws.send_json({"t": "cmd", "id": "n2", "op": "SERVO", "arg": 30})
+            res = wait(ws, lambda m: m["t"] == "res" and m.get("id") == "n2")
+            assert not res["ok"] and "인터록" in res["msg"]
 
 
 def test_twin_control_flow(sim, tmp_path):

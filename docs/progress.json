@@ -105,6 +105,16 @@
       "reason": "디지털 트윈 원격 디버깅을 위해 상태 푸시(최대 20 Hz)와 제어를 한 WebSocket으로 처리해야 함. Flask는 동기식(WSGI)이라 WebSocket에 별도 확장·연결별 스레드가 필요해, WebSocket을 기본 지원하는 FastAPI로 변경하고 기록·알림을 비동기 큐로 분리해 지연을 줄임",
       "impact": "기능 요구 변경 없음, 일정 영향 없음 (WBS 6단계 내). 상세: docs/설계변경이력.md",
       "req": "RDL-CAM-002, RDL-COM-002, RDL-SYS-002"
+    },
+    {
+      "id": "DCR-002",
+      "date": "2026-12-05",
+      "item": "웹 접속 인증",
+      "before": "웹 로그인 (규격서 1.1절, 서버 인증 + HTML 로그인 화면)",
+      "after": "로그인 화면 없이 바로 트윈 화면 (RDL_LOGIN_REQUIRED=false 기본), 접속은 Tailscale tailnet 기기로 제한",
+      "reason": "1인 개인 시연 장치로 웹 계정을 따로 두지 않기로 함. 서버는 127.0.0.1에만 열리고 tailscale serve가 같은 계정 기기에만 노출하므로 기기 인증을 Tailscale이 대신함",
+      "impact": "기능 요구 변경 없음, 일정 영향 없음. 개발자 명령 인터록·WebSocket Origin 검사 유지, 설정으로 로그인 복원 가능. 상세: docs/설계변경이력.md",
+      "req": "규격서 1.1절 웹 로그인"
     }
   ],
   "requirements": {

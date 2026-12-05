@@ -18,7 +18,7 @@ make -C firmware sim
 ./firmware/build/rdl_sim --link /tmp/rdl-uno --auto      # 터미널 1 — 명령: visitor ok / visitor bad / door open / key 1234#
 python -m server.passwd                                    # 출력값을 .env에 (아래 2-3)
 RDL_SERIAL_PORT=/tmp/rdl-uno RDL_COOKIE_SECURE=false RDL_CAMERA=none python -m server   # 터미널 2
-# 브라우저: http://127.0.0.1:8000
+# 브라우저: http://127.0.0.1:8000  → 로그인 없이 바로 트윈 화면 (DCR-002)
 ```
 
 ## 2. 라즈베리파이 설치
@@ -59,7 +59,7 @@ python tools/weekly_report.py --week 1      # → reports/RDL_주간개발보고
 ## 6. 점검 체크리스트
 | # | 항목 | 처리 |
 |---|---|---|
-| 1 | 로그인 후 권한 공백 | 모든 페이지·API·`/ws`·`/stream.mjpg`가 세션 확인. 개발자 명령은 로그인 + 인터록 |
+| 1 | 로그인 후 권한 공백 | 웹 로그인 없음(DCR-002) — 서버는 127.0.0.1에만 열고 tailscale serve로 tailnet 기기만 접속. 개발자 명령은 인터록 필요. `RDL_LOGIN_REQUIRED=true`면 모든 페이지·API·`/ws`·`/stream.mjpg`가 세션 확인 |
 | 2 | 입력·DB·API 실패 흐름 | 시리얼 무응답 → 1회 재전송 후 실패 응답. 프레임 오류는 버리고 집계. DB·알림 실패는 기록만 하고 제어는 계속 |
 | 3 | 중복 클릭·요청 | 버튼 비활성, 서버 "처리 중" 거절, 요청 id 중복 무시, 펌웨어는 같은 번호 재실행 안 함 |
 | 4 | DB 부분 저장 | 이벤트 1건 = 트랜잭션 1건, 기록 큐가 밀려도 제어 경로 영향 없음 |

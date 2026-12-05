@@ -13,6 +13,7 @@ class Settings:
     host: str = "127.0.0.1"          # tailscale serve가 앞단에서 HTTPS로 노출
     port: int = 8000
     secret_key: str = ""
+    login_required: bool = False     # DCR-002: 기본은 로그인 없이 바로 트윈. true면 로그인 화면 사용
     admin_user: str = "admin"
     admin_pass_hash: str = ""        # python -m server.passwd 로 생성
     telegram_token: str = ""
@@ -64,6 +65,6 @@ def load_settings(env_file: str | os.PathLike = ".env", **override) -> Settings:
         setattr(s, k, v)
     if not s.secret_key:
         raise RuntimeError("RDL_SECRET_KEY가 비어 있습니다. .env에 설정하세요 (.env.example 참고).")
-    if not s.admin_pass_hash:
+    if s.login_required and not s.admin_pass_hash:
         raise RuntimeError("RDL_ADMIN_PASS_HASH가 비어 있습니다. 'python -m server.passwd'로 만드세요.")
     return s

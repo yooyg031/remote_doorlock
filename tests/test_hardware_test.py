@@ -167,7 +167,7 @@ def test_normal_rfid_only_sends_unlock_for_registered_uid(tmp_path, monkeypatch)
     monkeypatch.setattr(SerialBridge, "command", command)
     monkeypatch.setattr(RfidTest, "start", start_reader)
     monkeypatch.setattr(RfidTest, "stop", lambda self: None)
-    settings = Settings(rfid_allowed_uids="01020304", secret_key="test-session", camera="none",
+    settings = Settings(rfid_allowed_uids="01020304", login_required=True, secret_key="test-session", camera="none",
                         db_path=str(tmp_path / "test.db"), cookie_secure=False,
                         admin_pass_hash=hash_password("test-only", 1))
     with TestClient(create_app(settings)) as client:
@@ -192,7 +192,7 @@ def test_dashboard_and_rfid_route_require_login(tmp_path, monkeypatch):
 
     monkeypatch.setattr(RfidTest, "start", lambda self: None)
     monkeypatch.setattr(RfidTest, "stop", lambda self: None)
-    settings = Settings(hardware_test=True, secret_key="test-session", cookie_secure=False,
+    settings = Settings(hardware_test=True, login_required=True, secret_key="test-session", cookie_secure=False,
                         admin_pass_hash=hash_password("test-only", 1), camera="none",
                         db_path=str(tmp_path / "test.db"), serial_port=str(tmp_path / "missing-uno"))
     app = create_app(settings)
