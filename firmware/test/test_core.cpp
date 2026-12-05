@@ -237,12 +237,40 @@ int main() {
   cmd("CMD,085,SIM,STOP"); run(350);
   CHECK(c.servoDeg() == 0 && has("SIM,STOP"), "ending simulation restores normal path");
   cmd("CMD,086,BUZZ,300");
-  CHECK(!c.buzzer(), "mute also suppresses manual buzzer");
+  CHECK(c.buzzer() && has("SIM,MUTE_OFF"), "ending simulation restores buzzer");
   cmd("CMD,087,MUTE,OFF");
-  CHECK(c.buzzer(), "unmute restores buzzer signal");
+  CHECK(has("RES,087,MUTE,ERR,SIM_INACTIVE"), "normal mode rejects simulation mute");
+
+  reset();
+  cmd("CMD,088,SIM,START");
+  cmd("CMD,089,SIM,RFID"); run(300);
+  c.setDoorClosed(false); run(19000);
+  CHECK(c.servoDeg() == 90, "simulation timeout leaves an open door unlocked");
+  run(AJAR_MS);
+  cmd("CMD,090,SIM,STOP"); run(10);
+  CHECK(c.servoDeg() == 90 && has("RES,090,SIM,OK,STOP"), "stop with an open door exits without locking");
+  CHECK(c.buzzer() && has("장시간 열림"), "long-open warning resumes when leaving simulation");
+
+  reset();
+  cmd("CMD,091,SIM,START");
+  cmd("CMD,092,SIM,RFID"); run(300);
+  cmd("CMD,093,SIM,STOP"); run(100);
+  CHECK(has("RES,093,SIM,OK,STOPPING") && c.servoDeg() < 90, "stop acknowledges before restoration finishes");
+  c.setDoorClosed(false); run(350);
+  CHECK(c.servoDeg() == 90 && has("SIM,STOP"), "reopening cancels simulation stop movement toward lock");
 #else
   CHECK(has("SIM,ERR,BENCH_ONLY") && c.servoDeg() == 0, "production build rejects simulation");
 #endif
+
+  reset();
+  cmd("CMD,094,UNLOCK"); run(350);
+  c.setDoorClosed(false); run(10);
+  c.setDoorClosed(true); run(CLOSED_RELOCK_MS - 100);
+  cmd("CMD,095,UNLOCK"); run(150);
+  CHECK(c.servoDeg() == 90 && has("W=1"), "fresh unlock after closure starts a new no-entry window");
+  run(NO_ENTRY_RELOCK_MS - 250);
+  cmd("CMD,095,UNLOCK"); run(450);
+  CHECK(c.servoDeg() == 0, "retry of the same unlock does not extend the window");
 
   printf("core tests: %d passed, %d failed\n", passes, fails);
   return fails ? 1 : 0;

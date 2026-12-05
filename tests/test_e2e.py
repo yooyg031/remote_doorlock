@@ -57,6 +57,11 @@ def test_twin_control_flow(sim, tmp_path):
             mids = [m["servo"] for m in seen if m["t"] == "tlm" and 0 < m["servo"] < 90]
             assert mids, "서보 램프 중간 각도가 트윈으로 전달되어야 함"
             assert any(m["t"] == "raw" and m["dir"] == "tx" and "UNLOCK" in m["raw"] for m in seen)
+            ws.send_json({"t": "cmd", "id": "a1", "op": "UNLOCK"})
+            seen = []
+            repeated = wait(ws, lambda m: m["t"] == "res" and m.get("id") == "a1", seen=seen)
+            assert repeated == res
+            assert not any(m["t"] == "raw" and m["dir"] == "tx" and "UNLOCK" in m["raw"] for m in seen)
 
             # 문짝 열림(리드 스위치) → 이벤트, 잠금 거부
             sim.send("door open")
@@ -114,7 +119,7 @@ def test_command_timeout_when_uno_silent(tmp_path, sim):
             try:
                 ws.send_json({"t": "cmd", "id": "t1", "op": "UNLOCK"})
                 res = wait(ws, lambda m: m["t"] == "res" and m.get("id") == "t1", timeout=8)
-                assert not res["ok"] and "응답 없음" in res["msg"]
+                assert not res["ok"] and "실행 결과 미확인" in res["msg"]
             finally:
                 os.kill(sim.pid, signal.SIGCONT)
         assert c.get("/api/health").json()["counters"]["retries"] >= 1

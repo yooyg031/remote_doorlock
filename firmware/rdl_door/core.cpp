@@ -54,8 +54,8 @@ bool RdlCore::ledR() const {
 }
 
 bool RdlCore::buzzer() const {
-  if (muted_) return false;
   if (sim_ != SIM_OFF) {
+    if (muted_) return false;
     const uint32_t elapsed = now_ - simAt_;
     if (sim_ == SIM_ALARM) return (elapsed / 1000) % 2 == 0;
     return sim_ == SIM_STAR && elapsed >= 2000 && elapsed < 3000;
@@ -96,7 +96,7 @@ void RdlCore::requestUnlock(Src src, int seq) {
     pend_.active = false;
   }
   if (servo_ == SERVO_UNLOCK_DEG && target_ == SERVO_UNLOCK_DEG) {   // 이미 열림
-    if (!openedSinceUnlock_) startUnlockWindow();
+    startUnlockWindow();  // 새 인증은 닫힌 문에 새 미개방 대기 시간을 준다.
     if (src == SRC_REMOTE) res(seq, "UNLOCK", true, MSG_OPEN);
     else evt("KEYPAD", MSG_OPEN);
     return;
@@ -152,14 +152,24 @@ void RdlCore::tick(uint32_t now) {
   const bool benchJog = RDL_BENCH_SERVO && pend_.active && pend_.op == OP_SERVO;
 
   // Evaluate the reed interlock before issuing the next step toward lock.
-  if (sim_ == SIM_OFF && target_ < servo_ && !doorClosed_ && !benchJog) {
-    startUnlockWindow();
-    target_ = SERVO_UNLOCK_DEG;
-    if (pend_.active && pend_.seq >= 0) {
-      res(pend_.seq, opName(pend_.op), false, "문짝 열림");
+  if (target_ < servo_ && !doorClosed_ && !benchJog) {
+    if (sim_ != SIM_OFF) {
+      target_ = SERVO_UNLOCK_DEG;
+      if (sim_ == SIM_STOPPING) {
+        startUnlockWindow();
+        setSimulation(SIM_OFF, "STOP");
+      } else {
+        setSimulation(SIM_OPEN, "OPEN");
+      }
+    } else {
+      startUnlockWindow();
+      target_ = SERVO_UNLOCK_DEG;
+      if (pend_.active && pend_.seq >= 0) {
+        res(pend_.seq, opName(pend_.op), false, "문짝 열림");
+      }
+      pend_ = {true, SRC_AUTO, OP_UNLOCK, -1};
+      evt("DOOR", "잠금 중단");
     }
-    pend_ = {true, SRC_AUTO, OP_UNLOCK, -1};
-    evt("DOOR", "잠금 중단");
   }
 
   // 1) 서보 램프: SERVO_STEP_MS마다 SERVO_STEP_DEG씩
@@ -182,12 +192,10 @@ void RdlCore::tick(uint32_t now) {
   if (sim_ != SIM_OFF) tickSimulation();
 
   // 5) 문짝 장시간 열림
-  if (!doorClosed_ && !ajarSent_ && now_ - doorOpenSince_ >= AJAR_MS) {
+  if (sim_ == SIM_OFF && !doorClosed_ && !ajarSent_ && now_ - doorOpenSince_ >= AJAR_MS) {
     ajarSent_ = true;
-    if (sim_ == SIM_OFF) {
-      doorAlertAt_ = now_;
-      doorAlert_ = true;
-    }
+    doorAlertAt_ = now_;
+    doorAlert_ = true;
     evt("DOOR", "장시간 열림");
   }
 
@@ -320,6 +328,10 @@ void RdlCore::clearSimulationInput() {
 void RdlCore::setSimulation(Simulation phase, const char* status) {
   sim_ = phase;
   simAt_ = now_;
+  if (phase == SIM_OFF && muted_) {
+    muted_ = false;
+    evt("SIM", "MUTE_OFF");
+  }
   if (status) evt("SIM", status);
 }
 
@@ -366,8 +378,12 @@ void RdlCore::tickSimulation() {
       break;
     case SIM_ALARM:
       if (elapsed >= 9000) {
-        target_ = SERVO_LOCK_DEG;
-        setSimulation(SIM_RETURN, "RETURN");
+        if (doorClosed_) {
+          target_ = SERVO_LOCK_DEG;
+          setSimulation(SIM_RETURN, "RETURN");
+        } else {
+          setSimulation(SIM_OPEN, "OPEN");
+        }
       }
       break;
     case SIM_RETURN:
@@ -464,8 +480,17 @@ void RdlCore::simulationCommand(const char* op, const char* arg, int seq) {
     if (sim_ != SIM_OFF) {
       clearSimulationInput();
       registrationAllowed_ = false;
+      if (!doorClosed_) {
+        target_ = SERVO_UNLOCK_DEG;
+        startUnlockWindow();
+        setSimulation(SIM_OFF, "STOP");
+        res(seq, op, true, "STOP");
+        return;
+      }
       target_ = SERVO_LOCK_DEG;
       setSimulation(SIM_STOPPING, "STOPPING");
+      res(seq, op, true, "STOPPING");
+      return;
     }
     res(seq, op, true, "STOP");
   } else if (!strcmp(arg, "RFID")) {
@@ -547,8 +572,14 @@ void RdlCore::onFrame(char* body) {
   const char* op = f[2];
 
   // 같은 번호 재수신(재전송): 재실행하지 않고 직전 결과만 다시 보낸다
-  if (seq == lastSeq_ && lastRes_[0]) { if (send_) send_(lastRes_); return; }
-  if (pend_.active && pend_.src == SRC_REMOTE && seq == pend_.seq) return;  // 진행 중 — 완료 시 응답
+  if (seq == lastSeq_ && lastRes_[0]) {
+    const size_t opLength = strlen(op);
+    if (!strncmp(lastRes_ + 8, op, opLength) && lastRes_[8 + opLength] == ',') {
+      if (send_) send_(lastRes_);
+      return;
+    }
+  }
+  if (pend_.active && seq == pend_.seq && !strcmp(op, opName(pend_.op))) return;
 
   if (!strcmp(op, "SIM")) {
     if (n == 4) simulationCommand(op, f[3], seq);
@@ -556,6 +587,7 @@ void RdlCore::onFrame(char* body) {
     return;
   }
   if (!strcmp(op, "MUTE")) {
+    if (sim_ == SIM_OFF) { res(seq, op, false, "SIM_INACTIVE"); return; }
     if (n != 4 || (strcmp(f[3], "ON") && strcmp(f[3], "OFF"))) {
       res(seq, op, false, "ERR_ARG");
       return;

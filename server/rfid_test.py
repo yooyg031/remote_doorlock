@@ -115,6 +115,8 @@ class Rc522:
 
 
 class RfidTest:
+    UID_ATTEMPTS = 3
+
     def __init__(self, on_present=None, read_uid: bool = False):
         self._on_present = on_present
         self._read_uid = read_uid
@@ -163,6 +165,7 @@ class RfidTest:
             version = reader.initialize()
             misses = 0
             held = False
+            uid_attempts = 0
             while not self._stop.is_set():
                 card = reader.detect()
                 self.snapshot = {
@@ -173,12 +176,16 @@ class RfidTest:
                 if card:
                     misses = 0
                     if not held and self._on_present is not None:
-                        self._on_present(reader.read_uid() if self._read_uid else None)
-                    held = True
-                elif held:
+                        uid = reader.read_uid() if self._read_uid else None
+                        uid_attempts += 1
+                        if uid is not None or not self._read_uid or uid_attempts >= self.UID_ATTEMPTS:
+                            self._on_present(uid)
+                            held = True
+                else:
                     misses += 1
                     if misses >= 2:
                         held = False
+                        uid_attempts = 0
                 self._stop.wait(0.25)
         finally:
             try:

@@ -90,6 +90,12 @@ def create_app(settings: Settings) -> FastAPI:
     loop: asyncio.AbstractEventLoop | None = None
     rfid_task: asyncio.Task | None = None
     allowed_uids = parse_allowed_uids(settings.rfid_allowed_uids)
+    last_rfid_result: dict | None = None
+
+    def record_rfid(code: str, kind: str, text: str, ok: bool) -> None:
+        nonlocal last_rfid_result
+        last_rfid_result = {"code": code, "ts": time.time()}
+        store.add("RFID", kind, text, ok)
 
     async def handle_rfid_tap(uid: str | None):
         if simulation["active"]:
@@ -100,18 +106,27 @@ def create_app(settings: Settings) -> FastAPI:
             return
         if not allowed_uids:
             return
-        if uid not in allowed_uids:
-            store.add("RFID", "auth", "미등록 또는 읽을 수 없는 카드", False)
+        if uid is None:
+            record_rfid("read_failed", "auth", "카드 판독 실패", False)
             return
-        if not bridge.link.up or bridge.busy:
-            store.add("RFID", "res", "개방 요청 미전송 · Uno 연결 또는 명령 처리 상태 확인", False)
+        if uid not in allowed_uids:
+            record_rfid("unregistered", "auth", "미등록 카드", False)
+            return
+        if not bridge.link.up:
+            record_rfid("offline", "res", "개방 요청 미전송 · Uno 미연결", False)
+            return
+        if bridge.busy:
+            record_rfid("busy", "res", "개방 요청 미전송 · 다른 명령 처리 중", False)
             return
         try:
             result = await bridge.command("UNLOCK")
         except CommandError:
-            store.add("RFID", "res", "개방 지령 결과 미확인", False)
+            record_rfid("unknown", "res", "개방 지령 결과 미확인", False)
             return
-        store.add("RFID", "res", "개방 지령 완료" if result["ok"] else "개방 지령 거부", result["ok"])
+        if result["ok"]:
+            record_rfid("commanded", "res", "개방 지령 완료", True)
+        else:
+            record_rfid("rejected", "res", "개방 지령 거부", False)
 
     def queue_rfid_tap(uid: str | None):
         nonlocal rfid_task
@@ -142,6 +157,7 @@ def create_app(settings: Settings) -> FastAPI:
                         simulation["active"] = status == "START"
                     simulation["status"] = status
             if m["src"] == "SYS" and m["msg"] == "BOOT":
+                state["tlm"] = None
                 simulation.update(active=False, status=None, muted=False)
             store.add(m["src"], "evt", m["msg"], raw=m.get("raw"))
             text = NOTIFY.get((m["src"], m["msg"]))
@@ -151,6 +167,7 @@ def create_app(settings: Settings) -> FastAPI:
                 notifier.push(text)
         elif t == "link":
             if m["uno"] == "down":
+                state["tlm"] = None
                 simulation.update(active=False, status=None, muted=False)
             store.add("LINK", "link", m["uno"])
             notifier.push("현장장치 연결 " + ("복구" if m["uno"] == "up" else "끊김"))
@@ -253,6 +270,8 @@ def create_app(settings: Settings) -> FastAPI:
                        "link_up": bridge.link.up, "serial_rtt_ms": bridge.link.serial_rtt_ms},
             "counters": bridge.counters.as_dict(),
             "camera": {"available": camera.available, "error": camera.error},
+            "rfid": {"enabled": bool(allowed_uids), "reader": rfid.snapshot if rfid else None,
+                     "last_result": last_rfid_result},
             "db": {"ok": store.ok(), "write_failed": store.failed},
             "notifier": {"enabled": notifier.enabled, "sent": notifier.sent, "failed": notifier.failed},
             "clients": len(hub.clients),
@@ -324,13 +343,20 @@ def create_app(settings: Settings) -> FastAPI:
                 args = [max(50, min(int(msg.get("ms", 300)), 2000))]
         except (TypeError, ValueError):
             return reply(False, "인자 오류")
+        now = time.monotonic()
+        signature = (op, *args)
+        c.recent = {k: v for k, v in c.recent.items() if v[2] is None or now - v[0] < 10}
+        if cid and cid in c.recent:
+            _, previous, response = c.recent[cid]
+            if signature != previous:
+                return reply(False, "같은 요청 ID에 다른 명령을 사용할 수 없습니다")
+            if response is not None:
+                hub.send(c, response)
+            return
         if op in MOTION_OPS and bridge.busy:
             return reply(False, "다른 명령 처리 중")
-        now = time.monotonic()
-        c.recent = {k: v for k, v in getattr(c, "recent", {}).items() if now - v < 10}
-        if cid and cid in c.recent:
-            return                                     # 같은 요청 재수신 — 무시
-        c.recent[cid] = now
+        if cid:
+            c.recent[cid] = (now, signature, None)
         label = " ".join([op, *map(str, args)])
         store.add("REMOTE", "cmd", label, None, c.user, c.ip)
         t0 = time.monotonic()
@@ -342,6 +368,8 @@ def create_app(settings: Settings) -> FastAPI:
         res = {"t": "res", "id": cid, "op": op, "ok": ok, "msg": text, "by": c.user,
                "ms": round((time.monotonic() - t0) * 1000), "rtt_ms": r.get("rtt_ms"),
                "raw": r.get("raw"), "ts": time.time()}
+        if cid:
+            c.recent[cid] = (time.monotonic(), signature, res)
         hub.broadcast(res)
         store.add("REMOTE", "res", f"{label} → {text}", ok, c.user, c.ip, r.get("raw"))
         if ok and op in ("UNLOCK", "LOCK"):

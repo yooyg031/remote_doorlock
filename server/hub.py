@@ -14,6 +14,7 @@ class Client:
     def __init__(self, ws: WebSocket, user: str, ip: str):
         self.ws, self.user, self.ip = ws, user, ip
         self.armed = False                 # 개발자 제어 인터록 (연결마다 따로)
+        self.recent: dict[str, tuple[float, tuple, dict | None]] = {}
         self.q: asyncio.Queue[str] = asyncio.Queue(maxsize=400)
         self.dropped = 0
         self.task: asyncio.Task | None = None

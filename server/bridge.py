@@ -77,6 +77,7 @@ class SerialBridge:
         self._thread: threading.Thread | None = None
         self._running = False
         self._seq = 0
+        self._port_epoch = 0
         self._pending: Pending | None = None
         self._cmd_lock: asyncio.Lock | None = None
         self._ready: asyncio.Event | None = None
@@ -108,7 +109,7 @@ class SerialBridge:
 
     @property
     def busy(self) -> bool:
-        return self._pending is not None
+        return self._cmd_lock is not None and self._cmd_lock.locked()
 
     # ── 수신 스레드 ─────────────────────────────────────
     def _reader(self) -> None:
@@ -120,11 +121,14 @@ class SerialBridge:
                 continue
             if self._ser is None:
                 try:
-                    ser = serial.Serial(self.port, self.baud, timeout=0.02)
+                    ser = serial.Serial(self.port, self.baud, timeout=0.02, write_timeout=self.cmd_timeout)
+                    buf.clear()
                     with self._wlock:
                         self._ser = ser
+                        self._port_epoch += 1
+                        epoch = self._port_epoch
                     self.link.port_open = True
-                    self._post(self._on_open)
+                    self._post(self._on_open, epoch)
                     log.info("시리얼 열림 %s %d bps", self.port, self.baud)
                 except (serial.SerialException, OSError) as e:
                     self.link.port_open = False
@@ -158,9 +162,10 @@ class SerialBridge:
             except Exception:
                 pass
             self._ser = None
+            self._port_epoch += 1
         self.link.port_open = False
         self.counters.reconnects += 1
-        self._post(self._set_link, False)
+        self._post(self._on_drop)
         time.sleep(0.5)
 
     def _post(self, fn, *args) -> None:
@@ -168,10 +173,19 @@ class SerialBridge:
             self._loop.call_soon_threadsafe(fn, *args)
 
     # ── 루프 쪽 처리 ────────────────────────────────────
-    def _on_open(self) -> None:
+    def _on_open(self, epoch: int) -> None:
         self._ready.clear()
         # 포트를 연 순간 UNO가 리셋된다 → BOOT를 기다리고, 오지 않으면 boot_wait 뒤 진행
-        self._loop.call_later(self.boot_wait, self._ready.set)
+        def finish_wait():
+            if self._port_epoch == epoch:
+                self._ready.set()
+
+        self._loop.call_later(self.boot_wait, finish_wait)
+
+    def _on_drop(self) -> None:
+        self._ready.clear()
+        self._fail_pending("시리얼 연결 끊김 · 실행 결과 미확인")
+        self._set_link(False)
 
     def _set_link(self, up: bool) -> None:
         if self.link.up != up:
@@ -199,8 +213,10 @@ class SerialBridge:
         elif kind == "EVT":
             msg = ",".join(f[3:]) if len(f) > 3 else ""
             if f[2] == "SYS" and msg == "BOOT":
+                with self._wlock:
+                    self._port_epoch += 1
                 self._ready.set()
-                self._fail_pending("UNO 재시작")
+                self._fail_pending("UNO 재시작 · 실행 결과 미확인")
             self.on_message({"t": "evt", "src": f[2], "msg": msg, "raw": raw, "ts": time.time()})
         elif kind == "RES":
             seq = int(f[1]) if f[1].isdigit() else -1
@@ -209,7 +225,7 @@ class SerialBridge:
             if not ok and msg == "ERR_CS":
                 self.counters.cs_errors += 1
             p = self._pending
-            if p and seq == p.seq and not p.fut.done():
+            if p and seq == p.seq and len(f) >= 4 and f[2] == p.op and not p.fut.done():
                 rtt = (t - p.sent_at) * 1000
                 if p.op == "PING":
                     self.link.serial_rtt_ms = round(rtt, 1)
@@ -222,12 +238,17 @@ class SerialBridge:
         if p and not p.fut.done():
             p.fut.set_exception(CommandError(why))
 
-    def _write(self, body: str) -> str:
+    def _write(self, body: str, epoch: int, retry: bool) -> str:
         frame = proto.encode(body)
         with self._wlock:
-            if not self._ser:
-                raise CommandError("시리얼 미연결")
-            self._ser.write(frame)
+            if not self._ser or epoch != self._port_epoch:
+                if retry:
+                    raise CommandError("시리얼 연결 변경 · 실행 결과 미확인")
+                raise CommandError("시리얼 연결 변경 · 기존 요청 취소")
+            try:
+                self._ser.write(frame)
+            except (serial.SerialException, OSError) as exc:
+                raise CommandError("시리얼 전송 오류 · 실행 결과 미확인") from exc
         self.counters.tx_frames += 1
         raw = frame.decode("utf-8").strip()
         self.on_message({"t": "raw", "dir": "tx", "raw": raw, "ts": time.time()})
@@ -236,9 +257,12 @@ class SerialBridge:
     # ── 명령 ────────────────────────────────────────────
     async def command(self, op: str, *args) -> dict:
         """명령 1건 송신 → RES 대기. 반환 {'ok','msg','raw','rtt_ms','seq'}"""
+        epoch = self._port_epoch
+        if not self.link.port_open:
+            raise CommandError("시리얼 미연결")
         async with self._cmd_lock:
-            if not self.link.port_open:
-                raise CommandError("시리얼 미연결")
+            if epoch != self._port_epoch:
+                raise CommandError("시리얼 연결 변경 · 기존 요청 취소")
             try:
                 await asyncio.wait_for(self._ready.wait(), self.boot_wait + 0.5)
             except asyncio.TimeoutError:
@@ -249,9 +273,11 @@ class SerialBridge:
             self._pending = p
             try:
                 for attempt in range(2):
+                    if p.fut.done():
+                        return {**p.fut.result(), "seq": p.seq}
                     p.tries = attempt + 1
                     p.sent_at = time.monotonic()
-                    self._write(body)
+                    self._write(body, epoch, retry=attempt != 0)
                     try:
                         r = await asyncio.wait_for(asyncio.shield(p.fut), self.cmd_timeout)
                         r["seq"] = p.seq
@@ -261,7 +287,7 @@ class SerialBridge:
                             self.counters.retries += 1
                             log.info("응답 없음, 재전송 seq=%03d %s", p.seq, op)
                 self.counters.timeouts += 1
-                raise CommandError("현장장치 응답 없음")
+                raise CommandError("현장장치 응답 없음 · 실행 결과 미확인")
             finally:
                 self._pending = None
 
