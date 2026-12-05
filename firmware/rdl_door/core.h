@@ -5,7 +5,7 @@
 #include "config.h"
 #include "proto.h"
 
-enum Fsm : uint8_t { F_LOCKED = 0, F_UNLOCKING = 1, F_UNLOCKED = 2, F_LOCKING = 3, F_LOCKOUT = 4 };
+enum Fsm : uint8_t { F_LOCKED = 0, F_UNLOCKING = 1, F_UNLOCKED = 2, F_LOCKING = 3, F_LOCKOUT = 4, F_MANUAL = 5 };
 enum Src : uint8_t { SRC_NONE = 0, SRC_REMOTE, SRC_KEYPAD, SRC_AUTO, SRC_DEV };
 enum Op  : uint8_t { OP_NONE = 0, OP_UNLOCK, OP_LOCK, OP_SERVO };
 
@@ -13,11 +13,13 @@ typedef void (*SendFn)(const char* body);   // body만 넘기면 호출 측이 �
 
 class RdlCore {
  public:
-  void begin(uint32_t now, SendFn send, const char* pin);
+  void begin(uint32_t now, SendFn send, const char* pin, bool doorClosed = true);
   void tick(uint32_t now);                 // 매 루프 호출
   void onFrame(char* body);                // 수신 프레임 body ('@', '*CS' 제외)
   void onRxError(RxResult r);
   void onKey(char k);
+  void configureTestPin(const char* saved, void (*save)(const char*));
+  void invalidateDistance();
   void setDoorClosed(bool closed);         // 디바운스된 리드 스위치 값
   void setDistance(int cm);                // 초음파 거리 (측정 실패 = US_INVALID_CM)
 
@@ -32,13 +34,24 @@ class RdlCore {
   uint8_t fails() const { return fails_; }
 
  private:
+  enum Simulation : uint8_t { SIM_OFF, SIM_READY, SIM_WAIT_REED, SIM_GREEN, SIM_OPEN,
+                              SIM_ALARM, SIM_RETURN, SIM_STAR, SIM_DARK, SIM_STOPPING };
+  void tickSimulation();
+  void simulationKey(char k);
+  void simulationCommand(const char* op, const char* arg, int seq);
+  const char* simulationUnlock();
+  void clearSimulationInput();
+  void setSimulation(Simulation phase, const char* status);
+
   void requestUnlock(Src src, int seq);
   void requestLock(Src src, int seq);
   void complete();
+  uint32_t relockDelay() const;
+  void startUnlockWindow();
+  void clearPinInput();
   void res(int seq, const char* op, bool ok, const char* msg);
   void evt(const char* src, const char* msg);
   void telemetry(bool force);
-  bool unlockedLogical() const { return servo_ >= 45 && target_ >= 45; }
   bool blink(uint32_t period) const { return ((now_ / period) & 1) == 0; }
 
   SendFn send_ = 0;
@@ -55,16 +68,29 @@ class RdlCore {
   char lastRes_[RDL_FRAME_MAX];
 
   // 문짝 · 재잠금
-  bool doorClosed_ = true, ajarSent_ = false;
+  bool doorClosed_ = true, ajarSent_ = false, openedSinceUnlock_ = false;
+  uint32_t doorAlertAt_ = 0;
+  bool doorAlert_ = false;
   uint32_t unlockedAt_ = 0, doorClosedAt_ = 0, doorOpenSince_ = 0;
 
   // 키패드
   char keys_[PIN_MAX_LEN + 1];
   uint8_t klen_ = 0, fails_ = 0;
+  bool normalPinOverflow_ = false;
+  uint32_t normalPinAt_ = 0;
   bool lockout_ = false;
   uint32_t lockoutUntil_ = 0;
 
   // 초음파 세션
+  Simulation sim_ = SIM_OFF;
+  bool muted_ = false;
+  bool registrationAllowed_ = false, collectingPin_ = false, inputOverflow_ = false;
+  bool sawReedOpen_ = false, sawReedClose_ = false;
+  uint8_t prefix_ = 0, simFails_ = 0;
+  uint32_t simAt_ = 0, inputAt_ = 0, registrationAt_ = 0, simBlockedAt_ = 0;
+  char testPin_[7] = {};
+  void (*saveTestPin_)(const char*) = 0;
+
   int dist_ = US_INVALID_CM;
   bool session_ = false, nearOn_ = false, farOn_ = false, sessOk_ = false;
   uint32_t nearSince_ = 0, farSince_ = 0;

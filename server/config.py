@@ -19,6 +19,7 @@ class Settings:
     telegram_chat_id: str = ""
     db_path: str = "data/rdl.db"
     camera: str = "auto"             # auto | picamera2 | none
+    hardware_test: bool = False
     cookie_secure: bool = True       # HTTPS(tailscale serve) 기준. 로컬 http 시험 때만 false
     cmd_timeout_s: float = 2.0
     ping_interval_s: float = 5.0

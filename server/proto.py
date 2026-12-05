@@ -54,7 +54,7 @@ def decode(line: bytes) -> list[str]:
     return fields
 
 
-FSM_NAMES = ["LOCKED", "UNLOCKING", "UNLOCKED", "LOCKING", "LOCKOUT"]
+FSM_NAMES = ["LOCKED", "UNLOCKING", "UNLOCKED", "LOCKING", "LOCKOUT", "MANUAL"]
 
 
 def parse_tlm(fields: list[str]) -> dict:
@@ -78,6 +78,7 @@ def parse_tlm(fields: list[str]) -> dict:
         "keys": kv.get("K", 0),
         "fails": kv.get("N", 0),
         "relock_s": kv.get("T", 0),
+        "relock_wait": kv.get("W", 0),
         "led_g": kv.get("G", 0),
         "led_r": kv.get("E", 0),
         "buzzer": kv.get("B", 0),

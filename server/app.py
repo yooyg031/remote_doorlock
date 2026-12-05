@@ -27,6 +27,7 @@ from . import __version__
 from .auth import LoginLimiter, verify_password
 from .bridge import CommandError, SerialBridge
 from .camera import Camera
+from .rfid_test import RfidTest
 from .config import Settings
 from .hub import Client, Hub
 from .notifier import Notifier
@@ -41,6 +42,7 @@ MOTION_OPS = {"UNLOCK", "LOCK", "SERVO"}
 
 # 알림 대상 이벤트 (출처, 메시지) → 알림 문구
 NOTIFY = {
+    ("DOOR", "잠금 위치에서 문 열림"): "도어락 경고 — 잠금 위치에서 문 열림 감지",
     ("KEYPAD", "문 열림"): "문 열림 — 현장 키패드",
     ("KEYPAD", "문 닫힘"): "문 닫힘 — 현장 키패드",
     ("AUTO", "문 닫힘"): "문 닫힘 — 자동 재잠금",
@@ -84,12 +86,48 @@ def create_app(settings: Settings) -> FastAPI:
     limiter = LoginLimiter()
     started = time.time()
     state: dict = {"tlm": None}
+    simulation = {"active": False, "status": None, "muted": False}
+    loop: asyncio.AbstractEventLoop | None = None
+    rfid_task: asyncio.Task | None = None
+
+    async def tap_test_tag():
+        try:
+            await bridge.command("SIM", "RFID")
+        except CommandError:
+            log.debug("Simulation RFID command could not reach Uno")
+
+    def queue_test_tag():
+        nonlocal rfid_task
+        if simulation["active"] and bridge.link.up and (
+            rfid_task is None or rfid_task.done()
+        ):
+            rfid_task = asyncio.create_task(tap_test_tag())
+
+    def on_tag_present():
+        if loop is not None:
+            loop.call_soon_threadsafe(queue_test_tag)
+
+    rfid = RfidTest(on_tag_present) if settings.hardware_test else None
 
     def on_message(m: dict) -> None:
         t = m.get("t")
         if t == "tlm":
             state["tlm"] = m
         elif t == "evt":
+            if m["src"] == "KEYPRESS":
+                if m["msg"] in {"DIGIT", "STAR", "HASH", "A", "B", "C", "D"}:
+                    hub.broadcast({"t": "key", "key": m["msg"]})
+                return
+            if m["src"] == "SIM":
+                status = m["msg"]
+                if status in {"MUTE_ON", "MUTE_OFF"}:
+                    simulation["muted"] = status == "MUTE_ON"
+                else:
+                    if status in {"START", "STOP"}:
+                        simulation["active"] = status == "START"
+                    simulation["status"] = status
+            if m["src"] == "SYS" and m["msg"] == "BOOT":
+                simulation.update(active=False, status=None, muted=False)
             store.add(m["src"], "evt", m["msg"], raw=m.get("raw"))
             text = NOTIFY.get((m["src"], m["msg"]))
             if text is None and m["src"] == "ULTRA" and "실패" in m["msg"]:
@@ -97,6 +135,8 @@ def create_app(settings: Settings) -> FastAPI:
             if text:
                 notifier.push(text)
         elif t == "link":
+            if m["uno"] == "down":
+                simulation.update(active=False, status=None, muted=False)
             store.add("LINK", "link", m["uno"])
             notifier.push("현장장치 연결 " + ("복구" if m["uno"] == "up" else "끊김"))
         hub.broadcast(m)
@@ -107,16 +147,28 @@ def create_app(settings: Settings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        nonlocal loop
+        loop = asyncio.get_running_loop()
         store.start()
         notifier.start()
         await asyncio.to_thread(camera.start)
         await bridge.start()
         log.info("RDL 서버 시작 v%s (시리얼 %s, %d bps)", __version__, settings.serial_port, settings.baud)
-        yield
-        await bridge.stop()
-        await notifier.stop()
-        camera.stop()
-        store.stop()
+        if rfid is not None:
+            rfid.start()
+        try:
+            yield
+        finally:
+            if rfid is not None:
+                await asyncio.to_thread(rfid.stop)
+            if rfid_task is not None:
+                rfid_task.cancel()
+                await asyncio.gather(rfid_task, return_exceptions=True)
+            loop = None
+            await bridge.stop()
+            await notifier.stop()
+            camera.stop()
+            store.stop()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(SessionMiddleware, secret_key=settings.secret_key, session_cookie="rdl_session",
@@ -191,6 +243,14 @@ def create_app(settings: Settings) -> FastAPI:
             "clients": len(hub.clients),
         }
 
+    @app.get("/api/hardware-test")
+    async def hardware_test(request: Request):
+        if not user_of(request):
+            return JSONResponse({"error": "로그인 필요"}, status_code=401)
+        if rfid is None:
+            return JSONResponse({"error": "시험 모드 꺼짐"}, status_code=404)
+        return JSONResponse(rfid.snapshot, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/logs")
     async def logs(request: Request, limit: int = 50, src: str | None = None):
         if not user_of(request):
@@ -218,13 +278,24 @@ def create_app(settings: Settings) -> FastAPI:
         def reply(ok: bool, text: str, **kw) -> None:
             hub.send(c, {"t": "res", "id": cid, "op": op, "ok": ok, "msg": text, "ts": time.time(), **kw})
 
-        if op not in NORMAL_OPS | DEV_OPS:
+        test_ops = {"SIM", "MUTE"}
+        if op in test_ops and rfid is None:
+            return reply(False, "시험 모드 꺼짐")
+        if op not in NORMAL_OPS | DEV_OPS | test_ops:
             return reply(False, "허용되지 않은 명령")
         if op in DEV_OPS and not c.armed:
             return reply(False, "개발자 제어 인터록이 꺼져 있음")
         args: list = []
         try:
-            if op == "SERVO":
+            if op in test_ops:
+                action = str(msg.get("arg", "")).upper()
+                allowed = {"ON", "OFF"} if op == "MUTE" else {"START", "STOP"}
+                if action not in allowed:
+                    raise ValueError
+                if op == "SIM" and action == "START" and msg.get("confirmed") is not True:
+                    return reply(False, "벤치 시험 시작을 확인해 주세요")
+                args = [action]
+            elif op == "SERVO":
                 deg = int(msg.get("arg"))
                 if not 0 <= deg <= 90:
                     raise ValueError
@@ -278,7 +349,8 @@ def create_app(settings: Settings) -> FastAPI:
         hub.send(c, {"t": "hello", "user": user, "via": via_of(ip), "version": __version__,
                      "tlm": state["tlm"], "link": bridge.link.up, "baud": settings.baud,
                      "counters": bridge.counters.as_dict(), "serial_rtt_ms": bridge.link.serial_rtt_ms,
-                     "camera": camera.available, "ts": time.time()})
+                     "camera": camera.available, "hardware_test": rfid is not None,
+                     "simulation": dict(simulation), "ts": time.time()})
         try:
             while True:
                 try:
