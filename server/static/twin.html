@@ -3,169 +3,266 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RDL 도어락 디지털 트윈</title>
+<meta name="color-scheme" content="light">
+<title>RDL 도어락</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/twin.css?v=mode-switch-1">
+<!-- Pretendard(SIL OFL)는 CDN에서 비동기로 받는다. 인터넷이 없는 LAN 시연에서는 시스템 글꼴로 바로 그린다. -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.css" media="print" onload="this.media='all'">
+<link rel="stylesheet" href="/static/twin.css?v=soft-1">
 </head>
 <body>
-<div class="wrap">
+<a class="skip" href="#controls">열기·잠금으로 건너뛰기</a>
 
-<header class="card head">
-  <h1>도어락 디지털 트윈</h1>
-  <div class="chips">
-    <span class="chip" id="via">접속 경로 확인 중</span>
-    <span class="chip" id="unoChip">아두이노</span>
-    <span class="pill dark mono" id="rtt" data-developer hidden>왕복 — ms</span>
-    <span class="pill" id="wsState">연결 중</span>
-    <span class="pill muted" id="tlmRate" data-developer hidden>텔레메트리 —</span>
-    <form method="post" action="/logout"><button class="btn small" type="submit">로그아웃</button></form>
+<header class="top">
+  <div class="top-in">
+    <span class="brand">RDL 도어락</span>
+    <ul class="links" aria-label="연결 상태">
+      <li id="via" class="link-chip">접속 경로 확인 중</li>
+      <li id="unoChip" class="link-chip">아두이노 확인 중</li>
+      <li id="wsState" class="link-chip">서버 연결 중</li>
+      <li id="rtt" class="link-chip plain" data-developer hidden>왕복 — ms</li>
+      <li id="tlmRate" class="link-chip plain" data-developer hidden>텔레메트리 —</li>
+    </ul>
+    <form method="post" action="/logout" id="logoutForm" hidden><button class="btn text" type="submit">로그아웃</button></form>
   </div>
 </header>
 
-<nav class="mode-switch" aria-label="트윈 모드">
-  <button type="button" class="btn" id="developerMode" aria-pressed="false" aria-controls="developerControls">개발자 모드</button>
-  <button type="button" class="btn" id="simulationMode" aria-pressed="false" aria-controls="simulationControls" hidden>모의 시험</button>
-</nav>
+<main class="page">
+<div class="layout">
+<div class="col-main">
 
-<div class="row">
-  <section class="card grow">
-    <h2>트윈 뷰</h2>
-    <div class="panels">
-      <div class="panel">
-        <div class="cap">문 · 서보</div>
-        <div id="doorCycle" class="small-text" role="status">도어락 상태 확인 중</div>
-        <div class="stage" id="plan">
-          <span class="lbl tl">실외</span><span class="lbl bl">실내</span>
-          <div class="arc"></div>
-          <div class="wall left"></div><div class="wall right"></div><div class="strike"></div>
-          <div class="leaf" id="leaf"><div class="bolt" id="bolt"></div><div class="servo-box"></div></div>
-          <div class="hinge"></div>
-          <span class="lbl tr strong" id="lockText">—</span>
-          <span class="lbl br" id="doorText">리드 스위치 확인 중</span>
-        </div>
-        <div class="servo-row">
-          <div class="dial"><div class="needle" id="needle"></div><div class="hub"></div></div>
-          <div class="small-text"><b>서보</b> 지령 <span class="mono" id="servoCmd">—</span>° · 표시 <span class="mono strong" id="servoNow">—</span>°</div>
-        </div>
+  <!-- 1. 지금 상태와 원격 개폐 -->
+  <section class="card status" id="statusBand" data-state="unknown" aria-labelledby="stateWord">
+    <p class="card-label">현관문</p>
+    <div class="status-head">
+      <div class="state-icon" aria-hidden="true">
+        <svg viewBox="0 0 48 48"><path class="shackle" id="shackle" d="M15 22V15a9 9 0 0 1 18 0v7"/><rect x="9" y="22" width="30" height="21" rx="5"/><circle cx="24" cy="32" r="2.8"/></svg>
       </div>
-      <div class="panel">
-        <div class="cap">초음파 센서</div>
-        <div class="stage" id="side">
-          <div class="beam" id="beam"></div>
+      <h1 class="state-word" id="stateWord" aria-live="polite">확인 중</h1>
+    </div>
+    <p class="state-line" id="doorCycle">아두이노 상태를 기다리고 있어요.</p>
 
-          <div class="sensor"></div>
-          <div class="ground"></div>
-          <div class="person" id="person"><i class="h"></i><i class="b"></i><i class="l1"></i><i class="l2"></i></div>
-          <span class="lbl tr mono strong" id="distText">—</span>
-          <span class="lbl br" id="sessText">감지 없음</span>
+    <dl class="facts">
+      <div><dt>문</dt><dd id="doorFact">—</dd></div>
+      <div><dt>서보 지령</dt><dd class="num" id="servoFact">—</dd></div>
+      <div><dt>자동 잠금</dt><dd id="relockFact">—</dd></div>
+    </dl>
+
+    <div class="actions" id="controls">
+      <button type="button" class="btn primary big" id="btnUnlock">열기</button>
+      <button type="button" class="btn secondary big" id="btnLock">잠금</button>
+    </div>
+    <p class="last-cmd" id="lastCmd" aria-live="polite">아직 보낸 원격 명령이 없어요.</p>
+    <p class="fine">빗장 위치 센서가 없어서, 잠금과 열림은 아두이노가 보낸 지령을 기준으로 보여 드려요.</p>
+  </section>
+
+  <!-- 2. 도어 모형 (실물 동작 재현) -->
+  <section class="card" aria-labelledby="modelTitle">
+    <div class="card-head">
+      <h2 id="modelTitle">도어 모형</h2>
+      <p class="sub">아두이노가 보내는 상태대로 실물 움직임을 따라 그려요.</p>
+    </div>
+    <div class="views">
+      <figure class="view">
+        <figcaption>문과 빗장 <span>위에서 본 모습</span></figcaption>
+        <div class="tile">
+          <svg viewBox="0 0 400 250" role="img" aria-labelledby="vA">
+            <title id="vA">위에서 본 문짝, 빗장, 서보, 리드 스위치</title>
+            <text class="t-side" x="14" y="26">바깥</text>
+            <text class="t-side" x="14" y="238">안쪽</text>
+            <path class="swing" d="M218 78 A170 170 0 0 1 133 225"/>
+            <rect class="wall" x="0" y="70" width="40" height="16" rx="3"/>
+            <rect class="wall" x="222" y="70" width="178" height="16" rx="3"/>
+            <rect class="pocket" x="222" y="74" width="26" height="8" rx="2"/>
+            <rect class="reed" id="reedBody" x="226" y="88" width="16" height="6" rx="2"/>
+            <g id="leaf">
+              <rect class="leaf" x="48" y="73" width="170" height="10" rx="4"/>
+              <rect class="bolt" id="bolt" x="218" y="75.5" width="24" height="5" rx="1.5"/>
+              <rect class="magnet" x="204" y="84" width="12" height="5" rx="1.5"/>
+              <rect class="servo-body" x="168" y="84" width="28" height="14" rx="3"/>
+              <line class="horn" id="horn" x1="182" y1="91" x2="182" y2="101"/>
+            </g>
+            <circle class="hinge" cx="48" cy="78" r="5"/>
+            <text class="t-state" id="lockText" x="386" y="26" text-anchor="end">—</text>
+            <text class="t-note" id="doorText" x="386" y="238" text-anchor="end">리드 스위치 확인 중</text>
+          </svg>
         </div>
-        <div class="small-text muted">서보 이동 중에는 거리 표시를 잠시 보류합니다.</div>
-      </div>
-      <div class="panel">
-        <div class="cap">키패드 · LED · 부저</div>
-        <div class="stage pad-stage">
-          <div class="pad-row">
-            <div class="keypad" id="keypad"></div>
-            <div class="pad-info">
-              <div class="muted xs">입력</div>
-              <div class="mono dots" id="dots">○○○○</div>
-              <div class="small-text">최근 입력 <strong class="mono" id="lastKey" aria-live="polite">—</strong></div>
-            </div>
-          </div>
-          <div class="leds">
-            <span><i class="led" id="ledG"></i>녹색 <b id="greenText">—</b></span>
-            <span><i class="led" id="ledR"></i>적색 <b id="redText">—</b></span>
-            <span><i class="led buzz" id="buzz"></i>부저 <b id="buzzText">—</b></span>
-          </div>
+      </figure>
+
+      <figure class="view">
+        <figcaption>문 앞 접근 <span>서보가 움직이는 동안은 직전 거리를 유지해요</span></figcaption>
+        <div class="tile">
+          <svg viewBox="0 0 400 250" role="img" aria-labelledby="vB">
+            <title id="vB">옆에서 본 초음파 센서와 방문객 거리</title>
+            <rect class="wall" x="0" y="30" width="14" height="190" rx="3"/>
+            <rect class="sensor" x="14" y="98" width="20" height="30" rx="4"/>
+            <circle class="eye" cx="24" cy="106" r="4"/><circle class="eye" cx="24" cy="120" r="4"/>
+            <rect class="beam" id="beam" x="34" y="107" width="0" height="12" rx="6"/>
+            <line class="limit" x1="114" y1="44" x2="114" y2="212"/>
+            <text class="t-note" x="120" y="54">50 cm 접근</text>
+            <line class="limit faint" x1="194" y1="44" x2="194" y2="212"/>
+            <text class="t-note" x="200" y="54">100 cm 이탈</text>
+            <line class="ground" x1="0" y1="220" x2="400" y2="220"/>
+            <g id="person" class="person">
+              <circle cx="15" cy="10" r="10"/><rect x="1" y="24" width="28" height="48" rx="12"/>
+              <rect x="5" y="72" width="8" height="34" rx="4"/><rect x="17" y="72" width="8" height="34" rx="4"/>
+            </g>
+            <g class="dim" id="dimLine">
+              <line x1="34" y1="240" x2="34" y2="230"/><line id="dimEndTick" x1="200" y1="240" x2="200" y2="230"/>
+              <line id="dimBar" x1="34" y1="235" x2="200" y2="235"/>
+            </g>
+            <text class="t-state" id="distText" x="386" y="26" text-anchor="end">—</text>
+            <text class="t-note" id="sessText" x="386" y="46" text-anchor="end"></text>
+          </svg>
         </div>
-        <div class="small-text muted">아두이노 상태 <b id="fsmText" class="ink">—</b></div>
-      </div>
+      </figure>
+
+      <figure class="view">
+        <figcaption>실외 패널 <span>키패드, LED, 부저</span></figcaption>
+        <div class="tile">
+          <svg viewBox="0 0 400 250" role="img" aria-labelledby="vC">
+            <title id="vC">실외 패널: 키패드, LED, 부저</title>
+            <rect class="panel-face" x="20" y="18" width="360" height="214" rx="18"/>
+            <g id="keypad" transform="translate(46 46)"></g>
+            <text class="t-note" x="236" y="62">입력</text>
+            <text class="t-dots" id="dots" x="236" y="88">○○○○</text>
+            <text class="t-note" x="236" y="118">최근 키</text>
+            <text class="t-key" id="lastKey" x="296" y="118">—</text>
+            <circle class="led" id="ledG" cx="246" cy="152" r="9"/>
+            <text class="t-note" x="262" y="157">녹색 <tspan id="greenText" class="strong">—</tspan></text>
+            <circle class="led" id="ledR" cx="246" cy="182" r="9"/>
+            <text class="t-note" x="262" y="187">적색 <tspan id="redText" class="strong">—</tspan></text>
+            <g id="buzz" class="buzz"><circle cx="246" cy="210" r="8"/><path class="wave" d="M258 203a10 10 0 0 1 0 14M264 199a16 16 0 0 1 0 22"/></g>
+            <text class="t-note" x="274" y="215">부저 <tspan id="buzzText" class="strong">—</tspan></text>
+          </svg>
+        </div>
+      </figure>
     </div>
   </section>
 
-  <section class="card side">
-    <h2>카메라</h2>
-    <div class="cam">
-      <img id="cam" alt="현관 앞 실시간 영상" src="/stream.mjpg">
-      <div class="cam-off" id="camOff" hidden>카메라 영상 없음</div>
-      <span class="live">LIVE</span>
-      <span class="cam-clock mono" id="camClock"></span>
+  <!-- 3. 부품 상태 (설계 형상의 핀 배치) -->
+  <section class="card" aria-labelledby="partsTitle">
+    <div class="card-head">
+      <h2 id="partsTitle">부품 상태</h2>
+      <p class="sub"><span id="tbTime">아직 받은 상태가 없어요</span> <span id="tbSeq"></span></p>
     </div>
-    <div class="rfid-status"><h2>RFID</h2><span id="rfidStatus" aria-live="polite">연결 확인 중</span></div>
+    <ul class="rows parts">
+      <li><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></span>
+        <span class="row-main"><b>서보모터</b><span>빗장 구동, D10 핀</span></span><span class="row-val" id="p1">—</span></li>
+      <li><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 4v8a6 6 0 0 0 12 0V4h-4v8a2 2 0 0 1-4 0V4z"/></svg></span>
+        <span class="row-main"><b>리드 스위치</b><span>문 열림 감지, A5 핀</span></span><span class="row-val" id="p2">—</span></li>
+      <li><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="7" cy="12" r="3"/><path d="M13 8a6 6 0 0 1 0 8M16.5 5a10 10 0 0 1 0 14"/></svg></span>
+        <span class="row-main"><b>초음파 센서</b><span>HC-SR04, A4 Trig와 A3 Echo</span></span><span class="row-val" id="p3">—</span></li>
+      <li><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9.3 4v16M14.7 4v16M4 9.3h16M4 14.7h16"/></svg></span>
+        <span class="row-main"><b>4×4 키패드</b><span>D2부터 D9 핀</span></span><span class="row-val" id="p4">—</span></li>
+      <li><span class="ico led-ico g" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/></svg></span>
+        <span class="row-main"><b>녹색 LED</b><span>열림 표시, A0 핀</span></span><span class="row-val" id="p5">—</span></li>
+      <li><span class="ico led-ico r" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/></svg></span>
+        <span class="row-main"><b>적색 LED</b><span>잠금과 실패 표시, A1 핀</span></span><span class="row-val" id="p6">—</span></li>
+      <li><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0"/></svg></span>
+        <span class="row-main"><b>능동부저</b><span>소리 알림, A2 핀</span></span><span class="row-val" id="p7">—</span></li>
+      <li><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="3"/><path d="M7 10h4M7 14h7"/></svg></span>
+        <span class="row-main"><b>RFID 리더</b><span>RC522, 라즈베리파이 SPI0</span></span><span class="row-val" id="rfidStatus">확인 중</span></li>
+      <li><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg></span>
+        <span class="row-main"><b>아두이노 UNO</b><span>라즈베리파이 USB, 115200 bps</span></span><span class="row-val" id="fsmText">—</span></li>
+    </ul>
   </section>
 </div>
 
-<section class="card" id="simulationControls" hidden>
-  <div class="title-row">
-    <h2>모의 시험</h2>
-    <label class="arm"><input type="checkbox" id="simMute" disabled> 부저 음소거</label>
+<aside class="col-side">
+  <section class="card" aria-labelledby="camTitle">
+    <div class="card-head"><h2 id="camTitle">현관 카메라</h2></div>
+    <div class="cam">
+      <img id="cam" alt="현관 앞 실시간 영상" src="/stream.mjpg">
+      <p class="cam-off" id="camOff" hidden><b>카메라 영상이 없어요</b><span>서버에서 카메라가 꺼져 있거나 연결되지 않았어요. 10초마다 다시 연결해요.</span></p>
+      <span class="live" id="camLive" hidden>실시간</span>
+      <span class="cam-clock num" id="camClock"></span>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="logTitle">
+    <div class="card-head row">
+      <h2 id="logTitle">최근 기록</h2>
+      <a class="link" href="/api/logs.csv">CSV 받기</a>
+    </div>
+    <ol class="rows log" id="eventLog"><li class="empty">기록을 불러오고 있어요.</li></ol>
+  </section>
+</aside>
+</div>
+
+<!-- 4. 작업 모드 -->
+<nav class="modes" aria-label="작업 모드">
+  <button type="button" class="seg" id="overviewMode" aria-pressed="true">기본</button>
+  <button type="button" class="seg" id="simulationMode" aria-pressed="false" aria-controls="simulationControls" hidden>모의 시험</button>
+  <button type="button" class="seg" id="developerMode" aria-pressed="false" aria-controls="developerControls">개발자</button>
+</nav>
+
+<section class="card" id="simulationControls" hidden aria-labelledby="simTitle">
+  <div class="card-head row">
+    <h2 id="simTitle">벤치 모의 시험</h2>
+    <label class="switch"><input type="checkbox" id="simMute" disabled><span class="track" aria-hidden="true"></span>부저 소리 끄기</label>
   </div>
-  <p id="simIntro">모의 시험이 진행됩니다. 벤치에서 서보의 움직임을 확인할 수 있는 상태인지 확인한 뒤 시험을 시작하세요.</p>
-  <p id="simStatus" class="small-text" role="status"></p>
-  <div class="btn-row">
+  <p id="simIntro" class="sub">시험을 시작하면 서보가 실제로 움직여요. 벤치에서 서보를 볼 수 있는지 먼저 확인해 주세요.</p>
+  <p id="simStatus" class="sim-status" role="status"></p>
+  <div class="actions narrow">
     <button type="button" class="btn primary" id="simStart" disabled>시험 시작</button>
-    <button type="button" class="btn small" id="simStop" disabled>시험 종료</button>
+    <button type="button" class="btn secondary" id="simStop" disabled>시험 끝내기</button>
   </div>
 </section>
 
-<div class="developer-area" id="developerControls" data-developer hidden>
-<div class="row">
-  <section class="card grow">
-    <div class="title-row">
-      <h2>동작 로직</h2>
-      <div class="fsm" id="fsmChips"></div>
+<div class="dev-area" id="developerControls" data-developer hidden>
+
+  <section class="card" aria-labelledby="fsmTitle">
+    <div class="card-head">
+      <h2 id="fsmTitle">아두이노 상태머신</h2>
+      <p class="sub now" id="nowText">대기 중</p>
     </div>
-    <div class="now" id="nowText">대기 중</div>
-    <ol class="flow" id="flow"></ol>
+    <ol class="fsm" id="fsmChips" aria-label="상태 전이 순서"></ol>
+    <h3 class="minor">최근 동작 흐름 <span>명령을 보낸 때부터 걸린 시간</span></h3>
+    <ol class="flow" id="flow"><li class="empty">명령을 보내거나 현장에서 이벤트가 생기면 순서대로 보여 드려요.</li></ol>
   </section>
 
-  <section class="card side" id="directControl">
-    <h2>직접 제어</h2>
-    <div class="btn-row">
-      <button class="btn primary big" id="btnUnlock">열기</button>
-      <button class="btn outline big" id="btnLock">잠금</button>
+  <section class="card" id="directControl" aria-labelledby="devCtlTitle">
+    <div class="card-head row">
+      <h2 id="devCtlTitle">직접 제어</h2>
+      <label class="switch danger"><input type="checkbox" id="arm"><span class="track" aria-hidden="true"></span>실물 구동 허용</label>
     </div>
-    <div class="last mono" id="lastCmd">대기 중 — 명령 없음</div>
-    <div class="sep"></div>
-    <label class="arm"><input type="checkbox" id="arm"> 개발자 제어 — 실물 구동 허용</label>
+    <p class="sub">서보 각도, LED, 부저는 실물 구동을 허용해야 보낼 수 있어요. 다른 모드로 가면 자동으로 꺼져요.</p>
     <div class="jog">
       <label for="jog">서보 각도</label>
-      <input id="jog" type="range" min="0" max="90" step="1" value="45" disabled>
-      <span class="mono" id="jogVal">45°</span>
-      <button class="btn small" id="btnJog" disabled>적용</button>
+      <input id="jog" type="range" min="0" max="90" step="1" value="45" disabled aria-describedby="jogVal">
+      <output class="num" id="jogVal" for="jog">45°</output>
+      <button type="button" class="btn secondary" id="btnJog" disabled>적용</button>
     </div>
-    <div class="grid4">
-      <button class="btn small dev" data-op="LED" data-arg="G" disabled>녹색 LED</button>
-      <button class="btn small dev" data-op="LED" data-arg="R" disabled>적색 LED</button>
-      <button class="btn small dev" data-op="BUZZ" disabled>부저</button>
-      <button class="btn small" id="btnPing">PING</button>
+    <div class="dev-buttons">
+      <button type="button" class="btn secondary dev" data-op="LED" data-arg="G" disabled>녹색 LED 1.5초</button>
+      <button type="button" class="btn secondary dev" data-op="LED" data-arg="R" disabled>적색 LED 1.5초</button>
+      <button type="button" class="btn secondary dev" data-op="BUZZ" disabled>부저 0.3초</button>
+      <button type="button" class="btn secondary" id="btnPing">PING 보내기</button>
     </div>
   </section>
-</div>
 
-<div class="row">
-  <section class="card grow">
-    <div class="title-row">
-      <h2>원격 시리얼 · 통신 모니터 <span class="sub">최신이 위 · 텔레메트리는 1 Hz만 표시</span></h2>
-      <button class="btn small" id="btnPause">일시정지</button>
+  <section class="card wide" aria-labelledby="monTitle">
+    <div class="card-head row">
+      <div><h2 id="monTitle">시리얼 통신 모니터</h2><p class="sub">최신이 위에 있어요. 텔레메트리는 1초에 한 줄만 보여 드려요.</p></div>
+      <button type="button" class="btn secondary" id="btnPause" aria-pressed="false">일시정지</button>
     </div>
-    <div class="mon-wrap">
+    <div class="mon-wrap" tabindex="0" aria-label="통신 기록 표, 가로로 스크롤">
       <table class="mon">
-        <thead><tr><th>시각</th><th>구간</th><th>원본</th><th>해석</th><th class="r">지연</th></tr></thead>
+        <thead><tr><th scope="col">시각</th><th scope="col">구간</th><th scope="col">원본 프레임</th><th scope="col">해석</th><th scope="col" class="r">지연</th></tr></thead>
         <tbody id="mon"></tbody>
       </table>
     </div>
   </section>
-  <section class="card side">
-    <h2>상태값 · 통신 지표</h2>
-    <div class="stats" id="stats"></div>
-    <div class="small-text muted">왕복 지연은 1 s마다 WebSocket PING으로, 시리얼 왕복은 서버의 아두이노 PING으로 잽니다.
-      <a href="/api/logs.csv">기록 CSV 내려받기</a></div>
+
+  <section class="card wide" aria-labelledby="statTitle">
+    <div class="card-head"><h2 id="statTitle">통신 지표</h2>
+      <p class="sub">웹 왕복은 1초마다 WebSocket PING으로, 시리얼 왕복은 서버가 아두이노에 보내는 PING으로 재요.</p></div>
+    <dl class="stats" id="stats"></dl>
   </section>
-</div>
 
 </div>
-</div>
-<script src="/static/twin.js?v=door-operation-1"></script>
+</main>
+<script src="/static/twin.js?v=soft-1"></script>
 </body>
 </html>
