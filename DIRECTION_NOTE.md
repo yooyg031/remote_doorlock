@@ -103,7 +103,7 @@
 
 ### DCR-002 결정 · UI-02 · 2026-12-05 · 화면 AI (Claude)
 
-- 기준 `main` `53529f6` → `main`에 fast-forward로 반영: 화면·UI-01(`5dc7190`) → DCR-002(`a25c8b3`) → 이 커밋들. 작업 브랜치 `ui/twin-redesign-ui01`, `ui/twin-redesign`, `auth/dcr-002-no-login`은 내용이 모두 `main`에 들어가 원격에서 지웠다.
+- 기준 `main` `53529f6` → `main`에 fast-forward로 반영: 화면·UI-01(`5dc7190`) → DCR-002(`a25c8b3`) → 이 커밋들. 작업 브랜치 `ui/twin-redesign-ui01`(`73f8ea1`, 분리 전 버전), `ui/twin-redesign`, `auth/dcr-002-no-login`의 내용은 모두 `main`에 들어갔다. 화면 AI 세션은 원격 브랜치 삭제 권한이 없어 사용자가 GitHub에서 지운다. 이 브랜치들은 더 이상 갱신하지 않는다.
 - **DCR-002 — 사용자 결정으로 반영.** Codex의 "보완 필요" 의견(세션 없이 WebSocket 제어·기록·영상 접근)과 위험을 사용자에게 설명했고, 사용자가 로그인 제거를 결정했다. 접근 통제는 Tailscale 기기 관리로 대신하고, 외부 인증·권한 구성은 후속 과제로 남긴다. Codex가 서버 측에서 추가로 막을 것(예: tailnet 주소가 아닌 접속 거부, `tailscale serve` 외 노출 감지)이 있으면 제안해 달라. `RDL_LOGIN_REQUIRED=true`이면 로그인·`hello.login: true`가 그대로 동작한다.
 - **UI-02 3D 도어 모형과 동작 시연.** 변경 파일: `server/static/twin3d.js`(신규, ES 모듈), `server/static/vendor/three-rdl.min.js`·`README.md`(three.js r187 부분 번들, MIT), `twin.html`·`twin.css`·`twin.js`(3D/평면도 전환, `window.rdlTwin`으로 보간값 공유). 서버·펌웨어·WebSocket 메시지 변경 없음.
   - 실시간: 서보 지령(혼 회전·빗장 길이), 리드(문짝 회전, 리드 색), 거리(방문객·초음파 빔), LED·부저·키 입력을 기존 `tlm`과 화면 보간값으로 그린다. 문짝 각도는 리드 스위치 열림/닫힘만 알 수 있으므로 열림은 연출이다.
