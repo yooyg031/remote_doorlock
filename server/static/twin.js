@@ -389,8 +389,6 @@ function shortRaw(raw) { return raw.split('*')[0]; }
 // ── 보간 렌더링 ─────────────────────────────────────────
 // 도면 좌표: 경첩 (48,78), 문짝 길이 170, 최대 개방 60° / 초음파 1 cm = 1.6 px, 센서 앞면 x=34
 const disp = { servo: 0, door: 0, dist: 200 };
-// 3D 모형(twin3d.js, ES 모듈)이 같은 보간값과 상태를 읽는다
-window.rdlTwin = { get disp() { return disp; }, get tlm() { return tlm; }, get live() { return live; } };
 const leaf = $('leaf'), bolt = $('bolt'), horn = $('horn');
 const person = $('person'), beam = $('beam'), dimBar = $('dimBar'), dimEnd = $('dimEndTick');
 let lastFrame = performance.now();
