@@ -154,6 +154,37 @@ svg text{font-family:var(--font)}
 .t-dots{font-size:22px;letter-spacing:4px;fill:var(--text)}
 .t-key{font-size:18px;font-weight:700;fill:var(--text)}
 
+/* ── 3D 도어 모형 ───────────────────────── */
+.view-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.mini-seg{display:inline-flex;padding:3px;gap:2px;background:var(--fill-2);border-radius:10px;flex:none}
+.mini{font:inherit;font-size:13px;font-weight:600;min-height:32px;padding:0 12px;border:0;border-radius:8px;background:transparent;color:var(--text-2);cursor:pointer}
+.mini[aria-pressed="true"]{background:var(--card);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.mini:disabled{color:#9AA3AD;cursor:not-allowed}
+.tile-3d{position:relative;padding:0;overflow:hidden}
+.stage3d{height:360px;cursor:grab;touch-action:none}
+.stage3d:active{cursor:grabbing}
+.stage3d canvas{display:block;width:100%!important;height:100%!important;transition:opacity .2s}
+.overlay-top{position:absolute;left:12px;top:12px;display:flex;gap:6px;flex-wrap:wrap;pointer-events:none}
+.tag{display:inline-flex;align-items:center;padding:5px 10px;border-radius:10px;background:rgba(255,255,255,.92);font-size:13px;font-weight:700;color:var(--text)}
+.tag.lock{color:var(--red)} .tag.open{color:var(--green)} .tag.warn{color:var(--amber)}
+.demo-badge{position:absolute;right:12px;top:12px;background:var(--blue);color:#fff;pointer-events:none}
+.cam-views{position:absolute;left:12px;bottom:12px;display:inline-flex;padding:3px;gap:2px;background:rgba(229,232,235,.92);border-radius:10px}
+.demo{display:flex;flex-direction:column;gap:12px;margin-top:4px}
+.demo-head h3{font-size:16px;font-weight:700}
+.demo-head p{font-size:13px;color:var(--text-3)}
+.demo-list{display:flex;flex-wrap:wrap;gap:8px}
+.demo-btn{font:inherit;font-size:14px;font-weight:600;min-height:40px;padding:0 14px;border:0;border-radius:12px;background:var(--fill);color:var(--text-2);cursor:pointer}
+.demo-btn:hover{background:var(--fill-2);color:var(--text)}
+.demo-btn[aria-pressed="true"]{background:var(--blue-soft);color:var(--blue)}
+.demo-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.demo-steps li{display:flex;gap:12px;align-items:baseline;padding:10px 12px;border-radius:12px;font-size:14px;line-height:1.5;color:var(--text-3)}
+.demo-steps li.now{background:var(--blue-soft);color:var(--text)}
+.demo-steps li.done{color:var(--text-2)}
+.demo-steps .code{font:600 11px var(--mono);color:var(--text-3);min-width:84px;flex:none}
+.demo-steps li.now .code{color:var(--blue)}
+#demoStop{align-self:flex-start}
+.stale .tile-3d:not(.demo-on) canvas{opacity:.45}
+
 /* ── 목록 행 (부품·기록) ─────────────────── */
 .rows{list-style:none;margin:0 -8px;padding:0}
 .rows li{display:flex;align-items:center;gap:14px;padding:12px 8px;border-radius:14px}
@@ -289,6 +320,11 @@ svg text{font-family:var(--font)}
   .modes{align-self:stretch}
   .seg{flex:1;padding:0 10px}
   .row-val{font-size:14px}
+  .stage3d{height:300px}
+  .demo-badge{left:12px;right:12px;justify-content:center}
+  .demo-on .overlay-top{top:52px}
+  .demo-steps .code{min-width:0;display:block}
+  .demo-steps li{flex-direction:column;gap:2px}
 }
 @media (prefers-reduced-motion:reduce){
   *{transition:none!important}
