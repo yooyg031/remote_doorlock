@@ -2,6 +2,8 @@
 
 이 저장소에서 Claude Code가 작업할 때 따르는 규칙. 설계 기준은 `docs/RDL_코드설계서.md`, 실물 배선은 `docs/RDL_시스템ICD.md`(원본 데이터 `tools/breadboard.py`).
 
+공동 개발 작업은 [DIRECTION_NOTE.md](DIRECTION_NOTE.md)의 대기 작업·완료 기준·리뷰를 확인하고 시작한다. 결과와 연동 요청은 같은 문서에 기록한다.
+
 ## 구성
 - `firmware/` 아두이노 UNO 펌웨어. 판단 로직은 `rdl_door/core.cpp`(Arduino API 비의존), 하드웨어 입출력은 `rdl_door.ino`.
 - `server/` 라즈베리파이 FastAPI 서버 (WebSocket 트윈, 시리얼 브리지, SQLite, Telegram, 카메라).

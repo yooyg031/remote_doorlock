@@ -1,8 +1,19 @@
-"""RC522 commissioning over SPI0 CE0 (BCM25 reset). Only reads ATQA."""
+"""RC522 presence and ISO 14443-A UID selection over SPI0 CE0."""
 from __future__ import annotations
 
+import re
 import time
+from queue import Empty, Queue
 from threading import Event, Thread
+
+
+def parse_allowed_uids(value: str) -> frozenset[str]:
+    if not value.strip():
+        return frozenset()
+    uids = frozenset(item.strip().upper() for item in value.split(","))
+    if any(len(uid) not in (8, 14, 20) or not re.fullmatch(r"[0-9A-F]+", uid) for uid in uids):
+        raise ValueError("RDL_RFID_ALLOWED_UIDS에는 4·7·10바이트 카드 UID를 16진수로 입력하세요.")
+    return uids
 
 
 class Rc522:
@@ -44,33 +55,69 @@ class Rc522:
         time.sleep(0.010)
         self.write(self.TX_CONTROL, tx | 0x03)
         time.sleep(0.006)
+        return self._exchange(b"\x26", 7) is not None
+
+    def _exchange(self, data: bytes, bits: int = 0) -> bytes | None:
         self.write(self.COMMAND, 0)
         self.write(self.IRQ, 0x7F)
         self.write(self.FIFO_LEVEL, 0x80)
-        self.write(self.FIFO_DATA, 0x26)  # REQA (7 bits)
-        self.write(self.FRAMING, 0x07)
+        for value in data:
+            self.write(self.FIFO_DATA, value)
+        self.write(self.FRAMING, bits)
         self.write(self.COMMAND, 0x0C)    # Transceive
-        self.write(self.FRAMING, 0x87)
+        self.write(self.FRAMING, 0x80 | bits)
         try:
             until = time.monotonic() + 0.040
             while time.monotonic() < until:
                 irq = self.read(self.IRQ)
                 if irq & 0x20:             # RxIRq
-                    return (not self.read(self.ERROR) & 0x1F
-                            and self.read(self.FIFO_LEVEL) == 2
-                            and self.read(self.CONTROL) & 0x07 == 0)
+                    if self.read(self.ERROR) or self.read(self.CONTROL) & 0x07:
+                        return None
+                    length = self.read(self.FIFO_LEVEL)
+                    if bits == 7 and length != 2:
+                        return None
+                    return bytes(self.read(self.FIFO_DATA) for _ in range(length))
                 if irq & 0x03:             # error or transceiver timeout
-                    return False
+                    return None
                 time.sleep(0.001)
             raise RuntimeError("RC522 수신 타이머 무응답. SPI 배선과 전원을 확인하세요.")
         finally:
-            self.write(self.FRAMING, 0x07)
+            self.write(self.FRAMING, bits)
             self.write(self.COMMAND, 0)
+
+    @staticmethod
+    def _crc_a(data: bytes) -> bytes:
+        crc = 0x6363
+        for value in data:
+            crc ^= value
+            for _ in range(8):
+                crc = (crc >> 1) ^ (0x8408 if crc & 1 else 0)
+        return crc.to_bytes(2, "little")
+
+    def read_uid(self) -> str | None:
+        uid = bytearray()
+        for level in (0x93, 0x95, 0x97):
+            part = self._exchange(bytes((level, 0x20)))
+            if not part or len(part) != 5 or (part[0] ^ part[1] ^ part[2] ^ part[3]) != part[4]:
+                return None
+            select = bytes((level, 0x70)) + part
+            sak = self._exchange(select + self._crc_a(select))
+            if not sak or len(sak) != 3 or self._crc_a(sak[:1]) != sak[1:]:
+                return None
+            if not sak[0] & 0x04:
+                if level != 0x97 and part[0] == 0x88:
+                    return None
+                return (bytes(uid) + part[:4]).hex().upper()
+            if level == 0x97 or part[0] != 0x88:
+                return None
+            uid.extend(part[1:4])
+        return None
 
 
 class RfidTest:
-    def __init__(self, on_present=None):
+    def __init__(self, on_present=None, read_uid: bool = False):
         self._on_present = on_present
+        self._read_uid = read_uid
         self.snapshot = {"version": None, "card": False, "last_card": None, "error": None}
         self._stop = Event()
         self._worker = Thread(target=self._run, name="rdl-rfid-test", daemon=True)
@@ -126,7 +173,7 @@ class RfidTest:
                 if card:
                     misses = 0
                     if not held and self._on_present is not None:
-                        self._on_present()
+                        self._on_present(reader.read_uid() if self._read_uid else None)
                     held = True
                 elif held:
                     misses += 1
@@ -140,3 +187,16 @@ class RfidTest:
                 if gpio_ready:
                     gpio.output(reset, gpio.LOW)
                     gpio.cleanup(reset)
+
+
+if __name__ == "__main__":
+    queue: Queue[str] = Queue()
+    reader = RfidTest(lambda uid: queue.put(uid) if uid else None, read_uid=True)
+    print("RC522에 등록할 카드 한 장을 대세요. 15초 동안 기다립니다.", flush=True)
+    reader.start()
+    try:
+        print(queue.get(timeout=15))
+    except Empty:
+        raise SystemExit(reader.snapshot["error"] or "15초 동안 읽을 수 있는 카드가 감지되지 않았습니다.")
+    finally:
+        reader.stop()

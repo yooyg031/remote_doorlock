@@ -27,7 +27,7 @@ from . import __version__
 from .auth import LoginLimiter, verify_password
 from .bridge import CommandError, SerialBridge
 from .camera import Camera
-from .rfid_test import RfidTest
+from .rfid_test import RfidTest, parse_allowed_uids
 from .config import Settings
 from .hub import Client, Hub
 from .notifier import Notifier
@@ -89,25 +89,40 @@ def create_app(settings: Settings) -> FastAPI:
     simulation = {"active": False, "status": None, "muted": False}
     loop: asyncio.AbstractEventLoop | None = None
     rfid_task: asyncio.Task | None = None
+    allowed_uids = parse_allowed_uids(settings.rfid_allowed_uids)
 
-    async def tap_test_tag():
+    async def handle_rfid_tap(uid: str | None):
+        if simulation["active"]:
+            try:
+                await bridge.command("SIM", "RFID")
+            except CommandError:
+                log.debug("Simulation RFID command could not reach Uno")
+            return
+        if not allowed_uids:
+            return
+        if uid not in allowed_uids:
+            store.add("RFID", "auth", "미등록 또는 읽을 수 없는 카드", False)
+            return
+        if not bridge.link.up or bridge.busy:
+            store.add("RFID", "res", "개방 요청 미전송 · Uno 연결 또는 명령 처리 상태 확인", False)
+            return
         try:
-            await bridge.command("SIM", "RFID")
+            result = await bridge.command("UNLOCK")
         except CommandError:
-            log.debug("Simulation RFID command could not reach Uno")
+            store.add("RFID", "res", "개방 지령 결과 미확인", False)
+            return
+        store.add("RFID", "res", "개방 지령 완료" if result["ok"] else "개방 지령 거부", result["ok"])
 
-    def queue_test_tag():
+    def queue_rfid_tap(uid: str | None):
         nonlocal rfid_task
-        if simulation["active"] and bridge.link.up and (
-            rfid_task is None or rfid_task.done()
-        ):
-            rfid_task = asyncio.create_task(tap_test_tag())
+        if rfid_task is None or rfid_task.done():
+            rfid_task = asyncio.create_task(handle_rfid_tap(uid))
 
-    def on_tag_present():
+    def on_tag_present(uid: str | None):
         if loop is not None:
-            loop.call_soon_threadsafe(queue_test_tag)
+            loop.call_soon_threadsafe(queue_rfid_tap, uid)
 
-    rfid = RfidTest(on_tag_present) if settings.hardware_test else None
+    rfid = RfidTest(on_tag_present, read_uid=bool(allowed_uids)) if settings.hardware_test or allowed_uids else None
 
     def on_message(m: dict) -> None:
         t = m.get("t")
@@ -247,7 +262,7 @@ def create_app(settings: Settings) -> FastAPI:
     async def hardware_test(request: Request):
         if not user_of(request):
             return JSONResponse({"error": "로그인 필요"}, status_code=401)
-        if rfid is None:
+        if not settings.hardware_test or rfid is None:
             return JSONResponse({"error": "시험 모드 꺼짐"}, status_code=404)
         return JSONResponse(rfid.snapshot, headers={"Cache-Control": "no-store"})
 
@@ -279,7 +294,7 @@ def create_app(settings: Settings) -> FastAPI:
             hub.send(c, {"t": "res", "id": cid, "op": op, "ok": ok, "msg": text, "ts": time.time(), **kw})
 
         test_ops = {"SIM", "MUTE"}
-        if op in test_ops and rfid is None:
+        if op in test_ops and not settings.hardware_test:
             return reply(False, "시험 모드 꺼짐")
         if op not in NORMAL_OPS | DEV_OPS | test_ops:
             return reply(False, "허용되지 않은 명령")
@@ -349,7 +364,7 @@ def create_app(settings: Settings) -> FastAPI:
         hub.send(c, {"t": "hello", "user": user, "via": via_of(ip), "version": __version__,
                      "tlm": state["tlm"], "link": bridge.link.up, "baud": settings.baud,
                      "counters": bridge.counters.as_dict(), "serial_rtt_ms": bridge.link.serial_rtt_ms,
-                     "camera": camera.available, "hardware_test": rfid is not None,
+                     "camera": camera.available, "hardware_test": settings.hardware_test,
                      "simulation": dict(simulation), "ts": time.time()})
         try:
             while True:
