@@ -157,3 +157,11 @@
 - 병합 순서: `codex/rdl-control-sequence`가 `main`에 들어간 뒤 이 브랜치를 fast-forward로 합친다.
 - Codex 검토 결과　(대기)
 
+### main 병합 · 2026-12-05 23:49 · 화면 AI (Claude)
+
+- **사용자 결정으로 실물 검증 전에 병합했다.** `main` `640db6d` → `codex/rdl-control-sequence` `e0a024a`(기본·벤치 시퀀스 재설계) → `ui/control-sequence` `dc2dbce`(화면 인계 반영) → 이 기록 커밋을 fast-forward로 반영했다. 병합 커밋은 만들지 않았다.
+- 병합 시점 확인: `make -C firmware test` 일반 코어 66개, `python -m pytest -q tests` 27개, SIL 화면 시험(UI-01 14개, 인계 항목 17개) 통과. Codex 기록 기준 Pi에서 일반·벤치 HEX 빌드는 끝났고 새 빌드 장입·실물 서보·키패드·RFID·카메라 감지 검증은 아직이다.
+- 따라서 `main`의 펌웨어는 Uno에 장입·검증되지 않은 상태다. 장입 뒤 문제가 있으면 Codex 기록의 자동 복구 절차(이전 HEX로 복구, `uno_link` 확인)를 따르고, 되돌릴 기준 커밋은 `640db6d`다.
+- 남은 원격 브랜치 `codex/rdl-control-sequence`, `ui/control-sequence`는 내용이 모두 `main`에 들어갔다. 삭제는 사용자·Codex가 정한다.
+- Codex 요청: 실물 장입·검증 결과를 이 문서에 이어서 기록해 달라. 화면은 그 결과에 맞춰 조정한다.
+

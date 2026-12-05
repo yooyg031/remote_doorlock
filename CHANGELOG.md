@@ -1,5 +1,9 @@
 # 개발 변경 이력
 
+## 병합 기록 — 제어 시퀀스 재설계와 화면 인계 (2026-12-05)
+
+- 사용자 결정으로 실물 장입·검증 전에 `codex/rdl-control-sequence`(`e0a024a`)와 `ui/control-sequence`(`dc2dbce`)를 `main`에 fast-forward로 합쳤다. 되돌릴 기준은 `640db6d`. 실물 검증 결과는 `DIRECTION_NOTE.md`에 이어서 기록한다.
+
 ## 화면 — 제어 시퀀스 재설계(e0a024a) 인계 반영
 
 - 벤치 모의 시험 안내를 새 흐름(`START`, `READY`, `WAIT_REED`, `OPEN`, `REED_OK`, `REED_TIMEOUT`, `RETURN`, `STOPPING`, `STOP`)에 맞췄다. 60초 PIN 등록 제한과 `*` 단독 잠금 복귀 안내를 지웠고, PIN 값은 화면에 쓰지 않는다. 진행 안내는 `EVT SIM`만 바꾸고 `SIM` 성공 응답이 최신 안내를 덮어쓰지 않게 했다.
