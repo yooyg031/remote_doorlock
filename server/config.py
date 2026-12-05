@@ -1,6 +1,7 @@
 """설정: .env 파일 → 환경변수(RDL_*) 순으로 덮어쓴다. 비밀값은 코드에 두지 않는다."""
 from __future__ import annotations
 
+import ipaddress
 import os
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -14,6 +15,7 @@ class Settings:
     port: int = 8000
     secret_key: str = ""
     login_required: bool = False     # DCR-002: 기본은 로그인 없이 바로 트윈. true면 로그인 화면 사용
+    tailscale_identity_required: bool = False  # 무로그인 모드에서 Serve 사용자 헤더 요구
     admin_user: str = "admin"
     admin_pass_hash: str = ""        # python -m server.passwd 로 생성
     telegram_token: str = ""
@@ -27,6 +29,13 @@ class Settings:
     ping_interval_s: float = 5.0
     boot_wait_s: float = 3.0
     extra: dict = field(default_factory=dict)
+
+
+def is_loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return False
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:

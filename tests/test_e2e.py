@@ -1,7 +1,9 @@
 """통합 시험: SIL 시뮬레이터(펌웨어 코어) ↔ 서버(시리얼 브리지) ↔ WebSocket 클라이언트"""
 import time
 
+import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from server.app import create_app
 from server.auth import hash_password
@@ -42,7 +44,7 @@ def test_auth_required(sim, tmp_path):
 
 def test_no_login_mode_opens_twin_directly(sim, tmp_path):
     # DCR-002: 로그인을 끄면(기본) 주소를 열자마자 트윈 화면, WebSocket·API도 바로 사용
-    with TestClient(make_app(tmp_path, sim.port, login=False)) as c:
+    with TestClient(make_app(tmp_path, sim.port, login=False), client=("127.0.0.1", 50000)) as c:
         r = c.get("/", follow_redirects=False)
         assert r.status_code == 200 and "RDL" in r.text
         assert c.get("/login", follow_redirects=False).headers["location"] == "/"
@@ -58,6 +60,37 @@ def test_no_login_mode_opens_twin_directly(sim, tmp_path):
             ws.send_json({"t": "cmd", "id": "n2", "op": "SERVO", "arg": 30})
             res = wait(ws, lambda m: m["t"] == "res" and m.get("id") == "n2")
             assert not res["ok"] and "인터록" in res["msg"]
+
+
+def test_no_login_rejects_non_loopback_binding(tmp_path):
+    settings = Settings(host="0.0.0.0", db_path=str(tmp_path / "rdl.db"))
+    with pytest.raises(ValueError, match="루프백"):
+        create_app(settings)
+
+
+def test_no_login_proxy_guard_checks_peer_and_optional_serve_identity(tmp_path):
+    settings = Settings(secret_key="test-session", db_path=str(tmp_path / "rdl.db"),
+                        tailscale_identity_required=True, camera="none")
+    app = create_app(settings)
+    proxy_headers = {"x-forwarded-for": "127.0.0.1", "tailscale-user-login": "tester@example.test"}
+    lan = TestClient(app, client=("192.0.2.10", 50000))
+    for path in ("/", "/api/logs", "/stream.mjpg", "/healthz"):
+        assert lan.get(path, headers=proxy_headers).status_code == 403
+    with pytest.raises(WebSocketDisconnect) as rejected:
+        with lan.websocket_connect("/ws", headers=proxy_headers):
+            pytest.fail("direct peer must be rejected")
+    assert rejected.value.code == 4403
+
+    local = TestClient(app, client=("::1", 50000))
+    assert local.get("/healthz").status_code == 200
+    assert local.get("/").status_code == 403
+    assert local.get("/", headers=proxy_headers).status_code == 200
+    with pytest.raises(WebSocketDisconnect) as missing_identity:
+        with local.websocket_connect("/ws"):
+            pytest.fail("missing Serve identity must be rejected")
+    assert missing_identity.value.code == 4403
+    with local.websocket_connect("/ws", headers=proxy_headers) as ws:
+        assert ws.receive_json()["login"] is False
 
 
 def test_twin_control_flow(sim, tmp_path):

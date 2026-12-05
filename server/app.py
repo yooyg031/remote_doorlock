@@ -21,6 +21,7 @@ from fastapi import FastAPI, Form, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import (FileResponse, JSONResponse, PlainTextResponse, RedirectResponse,
                                StreamingResponse)
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import __version__
@@ -28,7 +29,7 @@ from .auth import LoginLimiter, verify_password
 from .bridge import CommandError, SerialBridge
 from .camera import Camera
 from .rfid_test import RfidTest, parse_allowed_uids
-from .config import Settings
+from .config import Settings, is_loopback
 from .hub import Client, Hub
 from .notifier import Notifier
 from .store import Store
@@ -78,7 +79,32 @@ def via_of(ip: str) -> str:
     return "LAN" if a.is_private else "외부"
 
 
+class NoLoginProxyGuard:
+    def __init__(self, app, *, identity_required: bool):
+        self.app = app
+        self.identity_required = identity_required
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        peer = scope.get("client")
+        allowed = bool(peer and is_loopback(peer[0]))
+        health_probe = scope["type"] == "http" and scope["path"] == "/healthz"
+        if allowed and self.identity_required and not health_probe:
+            identity = Headers(scope=scope).getlist("tailscale-user-login")
+            allowed = len(identity) == 1 and bool(identity[0].strip())
+        if allowed:
+            await self.app(scope, receive, send)
+        elif scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 4403})
+        else:
+            await JSONResponse({"error": "허용된 로컬 프록시 경유 필요"}, status_code=403)(scope, receive, send)
+
+
 def create_app(settings: Settings) -> FastAPI:
+    if not settings.login_required and settings.host != "localhost" and not is_loopback(settings.host):
+        raise ValueError("무로그인 모드에서는 RDL_HOST를 루프백 주소로 설정하세요.")
     hub = Hub()
     store = Store(settings.db_path)
     notifier = Notifier(settings.telegram_token, settings.telegram_chat_id)
@@ -205,6 +231,8 @@ def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(SessionMiddleware, secret_key=settings.secret_key, session_cookie="rdl_session",
                        same_site="strict", https_only=settings.cookie_secure, max_age=12 * 3600)
+    if not settings.login_required:
+        app.add_middleware(NoLoginProxyGuard, identity_required=settings.tailscale_identity_required)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     app.state.bridge, app.state.store, app.state.hub = bridge, store, hub
 

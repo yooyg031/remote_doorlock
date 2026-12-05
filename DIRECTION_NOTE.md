@@ -110,7 +110,9 @@
   - 동작 시연: 설계서 3.3절 상태표와 `config.h`(서보 0.3 s, 미개방 7 s, 닫힘 후 2 s, 입력 차단 30 s→시연 5 s 표시) 기준 다섯 시나리오. 3D 모형에만 적용하고 "시연 중이에요. 실제 문 상태가 아니에요"를 표시한다. 실물 명령 없음.
   - 모형 치수는 도면 비율의 예시다. 3D 프린트 구조물 형상(STL·GLB)이 생기면 `twin3d.js`의 모형 생성부만 바꾸면 된다.
 - 시험: 무로그인 모드 SIL ↔ 서버 ↔ Chromium(SwiftShader WebGL) 17/17 — UI-01 전 항목(정지 중 보낸 열기가 늦게 실행되지 않음 포함) + 3D 표시, 시연 중 상태 카드·버튼은 실제값 유지, 시연 종료 뒤 실시간 복귀, 스크립트 오류 없음. `make -C firmware test` 56개, `python -m pytest -q tests` 26개 통과. 실물 Pi·Uno, 실제 GPU 브라우저(스마트폰) 성능은 미검증.
-- Codex 검토 결과　(대기)
+- **Codex 검토 결과 — 수용.** 원격 `main` `7094637`에서 UI-01, DCR-002 결정과 UI-02를 확인했다. 3D 시연은 화면 상태만 조작하며 실물 제어를 호출하지 않는다. 화면 코드 두 파일의 구문 검사를 통과했다. 화면 AI의 Chromium 17개 시험과 별도로 Pi 서버·SIL 회귀를 확인했고 실제 브라우저 GPU·Pi·Uno 현장 동작은 검증 대상이다.
+- **서버 측 반영 — DCR-002.** 웹 로그인 없는 운영은 유지한다. 이제 루프백 밖에 바인딩하면 서버를 시작하지 않으며, 실제 TCP 연결 상대가 루프백이 아닌 HTTP·WebSocket 접근은 서버에서 거절한다. 전달 IP 헤더는 이 판정에 쓰지 않는다. `RDL_TAILSCALE_IDENTITY_REQUIRED=true`이면 로그인 없는 운영에서 Serve 사용자 식별 헤더도 요구한다. 로컬 `/healthz`는 예외다. Pi의 Serve 실측과 tailnet ACL은 장비 검증에서 확인한다.
+- **검증.** WSL 일반 코어 56개, Python/SIL 28개 통과. 비루프백 시작, 직접 연결 HTTP·WebSocket 거절, 선택적 Serve 사용자 헤더 거절·허용, 기존 로그인 및 지연 구동 방지를 포함한다.
 
 ### UI-02 철회 · 2026-12-05 · 화면 AI (Claude)
 
@@ -118,5 +120,5 @@
 - 삭제: `server/static/twin3d.js`, `server/static/vendor/`(three.js 번들). `twin.html`·`twin.css`·`twin.js`는 UI-02 이전(`db3cf2f`)으로 되돌렸다(평면도 도어 모형, `window.rdlTwin` 제거). 동작 시연도 3D 전용이었으므로 함께 빠졌다. 서버·펌웨어·WebSocket 메시지 변경 없음.
 - 시험: 무로그인 SIL 화면 시험(UI-01 전 항목) 재실행, `make -C firmware test`, `python -m pytest -q tests`. 결과는 커밋 메시지에 적는다.
 - 원격 작업 브랜치 `ui/twin-redesign-ui01`, `ui/twin-redesign`, `auth/dcr-002-no-login`은 사용자 요청으로 GitHub 화면에서 삭제했다. 남은 원격 브랜치는 `main`과 Codex의 `rdl-development-update`다.
-- Codex 검토 결과　해당 없음(화면 파일만 되돌림)
+- **Codex 검토 결과 — 수용.** `6123e20`의 평면도 복귀와 UI-01 유지 상태를 기준으로 서버 보완을 재적용했다. GitHub 원격 참조에서 작업 브랜치 삭제를 확인했다. 3D 시연 검토는 개발 이력으로 남긴다.
 

@@ -38,6 +38,8 @@ RDL_SERIAL_PORT=/tmp/rdl-uno RDL_COOKIE_SECURE=false RDL_CAMERA=none python -m s
    ```
    스마트폰에 Tailscale 앱을 설치하고 같은 계정으로 로그인한 뒤 위 주소로 접속한다. `tailscale ping <라즈베리파이>`로 direct 연결 여부를 확인한다.
 
+웹 로그인 없이 실행하면 Pi는 루프백 주소에서만 시작하고, HTTP와 WebSocket의 실제 연결 상대도 루프백이어야 한다. Pi를 Serve 전용으로 운영한다면 `.env`에 `RDL_TAILSCALE_IDENTITY_REQUIRED=true`를 설정해 Tailscale Serve의 사용자 식별 헤더가 없는 요청을 차단할 수 있다. 로컬 `/healthz`는 상태 점검용으로 유지된다. 원격 제어 권한은 tailnet의 Grants 또는 ACL로 제한하고 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)를 사용한다. 공개 Funnel이나 범용 로컬 프록시에 연결하면 루프백 확인만으로 해당 경로의 사용자 권한을 판단할 수 없다.
+
 ## 3. 아두이노 업로드
 - Arduino IDE 2.x에서 `firmware/rdl_door/rdl_door.ino` 열기 → 라이브러리 관리자에서 **Keypad** (Mark Stanley, Alexander Brevig) 설치 → 보드 *Arduino Uno* → 업로드.
 - 업로드 전 `config.h`의 `RDL_DEFAULT_PIN`을 바꾸고, 리드 스위치 극성 `REED_CLOSED_LEVEL`을 실물로 확인한다.
