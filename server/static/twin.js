@@ -22,25 +22,25 @@ let simActive = false, simMuted = false, lastStateKey = '';
 let live = false, staleReason = 'wait', lastLiveAt = 0;
 const TLM_STALE_MS = 3000;   // 펌웨어는 변화가 없어도 2 Hz(TLM_IDLE_MS 500)로 보낸다
 function markStale(reason) { live = false; staleReason = reason; renderStatus(); updateButtons(); }
+// 벤치 시퀀스(e0a024a): config.h BENCH_REED_WAIT_MS 10 s, BENCH_CLOSED_LED_MS 5 s, BENCH_ALARM 1 s × 5, LOCKOUT_MS 30 s.
+// PIN 값은 화면에 쓰지 않는다. 60초 등록 제한과 '*' 단독 복귀는 펌웨어에서 없어졌다.
 const simMessages = {
-  START: '시험 시작 · 60초 안에 현장 키패드에서 *23#을 입력하면 시험용 PIN을 등록할 수 있습니다.',
-  ENTER_PIN: '현장 키패드에서 숫자 1~6자리 입력 후 #을 누르세요.',
-  PIN_SAVED: '시험용 PIN 저장 · PIN 뒤 #을 누르거나 RFID 태그를 대세요.',
-  PIN_LENGTH: 'PIN은 숫자 1~6자리입니다. 다시 입력한 뒤 #을 누르세요.',
-  PIN_CANCELLED: 'PIN 등록 입력이 취소됐습니다.',
-  PIN_WRONG: '시험용 PIN이 일치하지 않습니다.',
-  PIN_BLOCKED: '입력 오류 5회 · PIN 입력이 30초간 제한됩니다.',
-  READY: '시험 대기 · PIN 뒤 #을 누르거나 RFID 태그를 대세요.',
-  NO_PIN: '시험용 PIN 미등록 · RFID로 시험하거나 시험을 다시 시작해 PIN을 등록하세요.',
-  WAIT_REED: '열림 구동 · 10초 안에 리드 스위치를 붙이세요. 시작부터 붙어 있으면 뗐다가 붙이세요.',
-  REED_OK: '리드 감지 · 녹색 LED 5초 점등',
-  OPEN: '녹색 LED 종료 · 문이 닫힌 상태에서 *를 한 번 누르면 잠금 복귀',
-  REED_TIMEOUT: '리드 감지 시간 초과 · 부저 5회 후 잠금 복귀',
-  RETURN: '잠금 위치 복귀 중',
-  STAR_LOCK: '잠금 복귀 · 녹색 LED 2초 점멸 후 부저 1회',
-  STOPPING: '시험 종료 · 서보를 0°로 복귀 중',
-  STOP: '모의 시험 종료',
-  NOT_READY: 'PIN 등록을 마친 뒤 RFID 태그를 다시 대세요.',
+  START: '모의 시험을 준비하고 있어요. 문이 닫히고 서보가 0°에 오면 입력을 받아요.',
+  READY: '준비됐어요. 키패드에 시험 PIN을 누르고 #을 누르거나 RFID 태그를 대 주세요. *23#을 누르면 시험 PIN을 새로 정할 수 있어요.',
+  ENTER_PIN: '새 시험 PIN을 숫자 1~6자리로 누르고 #을 눌러 주세요.',
+  PIN_SAVED: '시험 PIN을 저장했어요. 이제 PIN 뒤 #을 누르거나 RFID 태그를 대 주세요.',
+  PIN_LENGTH: 'PIN은 숫자 1~6자리예요. 다시 누르고 #을 눌러 주세요.',
+  PIN_CANCELLED: 'PIN 등록을 취소했어요.',
+  PIN_WRONG: '시험 PIN이 맞지 않아요.',
+  PIN_BLOCKED: '5번 틀려서 30초 동안 PIN 입력을 막았어요.',
+  WAIT_REED: '90°로 열었어요. 10초 안에 문을 열었다가 닫아 주세요. 문을 열지 않으면 10초 뒤에 바로 잠가요.',
+  OPEN: '문이 열려 있어요. 문을 닫아 주세요.',
+  REED_OK: '문이 닫혔어요. 녹색 LED를 5초 켠 뒤 자동으로 잠가요.',
+  REED_TIMEOUT: '문이 열린 채 10초가 지났어요. 닫힐 때까지 1초 음을 최대 5번 내요.',
+  RETURN: '0° 잠금 위치로 돌아가고 있어요.',
+  STOPPING: '모의 시험 종료를 접수했어요. 서보가 0°로 돌아오면 끝나요.',
+  STOP: '모의 시험을 끝냈어요.',
+  NOT_READY: '아직 입력을 받을 수 없어요. 문이 닫히고 서보가 0°인 준비 상태에서 다시 해 주세요.',
 };
 
 // ── 도면 준비 ────────────────────────────────────────────
@@ -113,24 +113,48 @@ let rfidSnap = null;
 let rfidInfo = null;
 const RFID_RESULT = { commanded: '열기 지령 전달', rejected: '열기 거부', unregistered: '등록 안 된 카드',
   read_failed: '카드를 못 읽음', offline: '아두이노 연결 없음', busy: '처리 중이라 건너뜀', unknown: '결과 미확인' };
+// e0a024a부터는 등록 없이 태그 접촉당 한 번 열기를 요청한다(enabled 항상 true)
 function rfidHealth() {
   const r = rfidInfo;
   if (!r) return '확인 중';
   if (!r.enabled) return '등록 카드 없음';
   if (r.reader?.error) return '리더 오류';
   if (!r.reader?.version) return '리더 확인 중';
-  if (!r.last_result) return '카드 대기';
+  if (!r.last_result) return '태그 대기';
   const t = new Date(r.last_result.ts * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
   return `${RFID_RESULT[r.last_result.code] || r.last_result.code} (${t})`;
 }
 async function pollHealth() {
-  if (simulationAvailable) return;                 // 시험 모드에서는 /api/hardware-test가 더 자주 갱신
   try {
     const res = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
     if (!res.ok) return;
-    rfidInfo = (await res.json()).rfid || null;
-    showRfid();
+    const h = await res.json();
+    rfidInfo = h.rfid || null;                     // 시험 모드에서는 /api/hardware-test가 RFID 줄을 더 자주 갱신
+    if (!simulationAvailable) showRfid();
+    showVision(h.camera);
   } catch { /* 다음 주기에 다시 */ }
+}
+
+// 카메라 감지(e0a024a): camera.vision {light, person: true|false|null, brightness, ts, error}
+// null은 '미확인'이다. 어두워서 사람을 판단하지 못한 경우를 '사람 없음'으로 쓰지 않는다.
+function showVision(cam) {
+  const box = $('vision');
+  const v = cam?.vision;
+  if (!v) { box.hidden = true; return; }           // 이 필드가 없는 서버 버전
+  box.hidden = false;
+  const set = (id, text, tone) => { const el = $(id); el.textContent = text; el.className = 'row-val' + (tone ? ' v-' + tone : ''); };
+  if (!cam.available) {
+    set('visLight', '알 수 없음'); set('visPerson', '알 수 없음');
+    $('visNote').textContent = '카메라가 연결되지 않아 감지할 수 없어요.';
+    return;
+  }
+  set('visLight', v.light === true ? '켜짐' : v.light === false ? '꺼짐' : '알 수 없음');
+  if (v.person === true) set('visPerson', '있어요', 'warn');
+  else if (v.person === false) set('visPerson', '없어요');
+  else set('visPerson', v.light === false ? '어두워서 판단 못 함' : '알 수 없음');
+  const age = v.ts ? Math.round(Date.now() / 1000 - v.ts) : null;
+  $('visNote').textContent = v.error ? v.error
+    : age != null ? `${age}초 전 화면 기준${v.brightness != null ? `, 밝기 ${v.brightness}` : ''}` : '';
 }
 setInterval(pollHealth, 5000);
 function showRfid() {
@@ -338,7 +362,7 @@ function applyTlm(m) {
   if (m.fsm === 'UNLOCKED' && !simActive) {
     if (m.door_open) relock = '문 닫히면';
     else if (m.relock_wait === 1 || m.relock_wait === 2) relock = `${m.relock_s}초 뒤`;
-  }
+  } else if (m.fsm === 'MANUAL') relock = '멈춤';
   $('relockFact').textContent = relock;
   const line = describe(m);
   $('doorCycle').textContent = line;
@@ -370,7 +394,7 @@ function describe(m) {
       else if (m.relock_wait === 2) s = `문이 닫혔어요. ${m.relock_s}초 뒤에 자동으로 잠가요.`;
       else s = '빗장을 연 상태예요.';
       break;
-    case 'MANUAL': s = `개발자 제어로 서보를 ${m.servo}°에 뒀어요.`; break;
+    case 'MANUAL': s = `개발자 직접 제어로 서보를 ${m.servo}°에 뒀어요. 자동 잠금, LED 자동 전환, 문 열림 경보를 멈춘 상태예요. 일반 열기·잠금이나 키패드 PIN, RFID 태그로 일반 제어에 돌아가요.`; break;
     case 'LOCKOUT': s = '비밀번호가 5번 틀려서 30초 동안 키패드 입력을 막았어요. 원격으로는 열 수 있어요.'; break;
     default: s = m.door_open ? '잠금 지령 상태인데 문이 열려 있어요. 문을 확인해 주세요.' : '문이 닫혀 있고, 빗장을 잠그도록 지령했어요.';
   }
@@ -464,7 +488,7 @@ function sendCmd(op, extra = {}) {
   if (pending && MOTION.has(op)) return;
   const id = `c${++cmdN}-${Date.now() % 100000}`;
   if (!send({ t: 'cmd', id, op, ...extra })) { lastCmd('서버와 연결되지 않아 보내지 못했어요.', true); return; }
-  pending = { id, op, at: performance.now() };
+  pending = { id, op, at: performance.now(), armed };
   flow.length = 0; flowT0 = performance.now();
   addFlow(`웹 → WebSocket 명령 ${op}${extra.arg !== undefined ? ' ' + extra.arg : ''}`, 'tx');
   mon('ws', JSON.stringify({ op, ...extra }), '제어 요청 전송', '', false);
@@ -482,9 +506,11 @@ function sendCmd(op, extra = {}) {
 // ③ 서버가 보내지 않음(시리얼 미연결·기존 요청 취소·다른 명령 처리 중·구동 명령 미전송·인터록·인자 오류)
 const SIM_RES = { START: '모의 시험을 시작했어요.', STOPPING: '모의 시험 종료를 접수했어요. 서보가 0°로 돌아오면 끝나요.',
   STOP: '모의 시험을 끝냈어요.', ON: '부저 소리를 껐어요.', OFF: '부저 소리를 켰어요.' };
-function describeResult(m) {
+function describeResult(m, viaArm = false) {
   const name = OP_KO[m.op] || m.op;
   const motion = m.op === 'UNLOCK' || m.op === 'LOCK';
+  // e0a024a: 실물 구동 허용 중 열기·잠금은 서버가 SERVO 90/0(+확인음)으로 바꿔 보낸다
+  if (viaArm && motion && m.ok) return [`${name}: 서보를 ${m.op === 'UNLOCK' ? 90 : 0}°로 직접 지령했어요. 아두이노 응답 "${m.msg}". 자동 잠금은 멈춘 상태예요.`, ''];
   const reason = String(m.msg || '').split(' · ')[0];
   if (m.ok) {
     if (m.op === 'SIM' || m.op === 'MUTE') return [SIM_RES[m.msg] || `${name}: ${m.msg}`, ''];
@@ -511,9 +537,11 @@ function onRes(m) {
   const mine = pending && pending.id === m.id;
   if (m.raw) mon('rx', m.raw, `응답 ${m.op} ${m.ok ? 'OK' : 'ERR'} ${m.msg}`, m.rtt_ms != null ? `${m.rtt_ms} ms` : '', !m.ok, m.ts);
   if (mine || m.raw) addFlow(`응답 ${m.op} ${m.ok ? 'OK' : 'ERR'} "${m.msg}"${m.ms != null ? `, 서버 처리 ${m.ms} ms` : ''}`, m.ok ? 'rx' : 'warn', !mine);
-  const [text, tone] = describeResult(m);
+  const [text, tone] = describeResult(m, mine && pending.armed);
   if (mine) {
-    if (m.op === 'SIM' || m.op === 'MUTE') $('simStatus').textContent = text;
+    // 모의 시험 진행 안내는 EVT SIM이 바꾼다. 펌웨어는 이벤트(START→READY 등)를 먼저 보내고 응답을 나중에 보내므로,
+    // 성공 응답으로 덮어쓰면 최신 안내가 지워진다. 실패만 표시한다.
+    if ((m.op === 'SIM' || m.op === 'MUTE') && !m.ok) $('simStatus').textContent = text;
     const total = Math.round(performance.now() - pending.at);
     lastCmd(`${text} (${total} ms)`, tone);
     pending = null;
@@ -539,6 +567,7 @@ function updateButtons() {
     b.setAttribute('aria-busy', String(mineBusy));
     b.textContent = mineBusy ? (op === 'UNLOCK' ? '여는 중…' : '잠그는 중…') : (op === 'UNLOCK' ? '열기' : '잠금');
   }
+  $('armNote').hidden = !(armed && mode === 'developer');
   $('jog').disabled = !armed || simActive;
   $('btnJog').disabled = !armed || busy || simActive || !online;
   document.querySelectorAll('.dev').forEach((b) => { b.disabled = !armed || simActive || !online; });

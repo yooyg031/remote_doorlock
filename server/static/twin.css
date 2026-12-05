@@ -93,6 +93,10 @@ a{color:var(--blue)}
 .last-cmd.err{color:var(--red)}
 .last-cmd.warn{color:var(--amber)}
 .fine{margin-top:6px;font-size:13px;color:var(--text-3)}
+.arm-note{margin-top:12px;padding:12px 14px;border-radius:14px;background:var(--red-soft);color:var(--red);font-size:14px;font-weight:600;line-height:1.5}
+.vision-rows li{padding:8px 8px}
+.vision-rows .row-main b{font-size:15px}
+#vision .fine{margin-top:0}
 .v-lock{color:var(--red)} .v-open{color:var(--green)} .v-warn{color:var(--amber)}
 
 /* 미확인(UI-01): 마지막 값임을 흐리게 */

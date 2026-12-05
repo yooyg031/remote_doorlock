@@ -145,3 +145,15 @@
 - 화면 인계. `START`는 준비 절차 시작, `READY`는 입력 가능, `WAIT_REED`는 개방 및 닫힘 대기, `REED_OK`는 녹색 5초 후 자동 잠금, `OPEN`은 문짝 닫힘 대기, `REED_TIMEOUT`은 열린 문짝 경고다. `RETURN`은 잠금 복귀, `STOPPING`은 종료 접수, `STOP`은 종료 완료다. 화면의 60초 등록 안내와 `*` 수동 복귀 안내를 이 흐름에 맞춘다.
 - Pi에서 원격 `main` `640db6d`를 재확인했다. 일반 코어 66개, 벤치 코어 104개, Python/SIL 27개가 통과했다. Arduino CLI 1.6.0, AVR 1.8.8, Keypad 3.1.1, Servo 1.3.0을 사용해 두 HEX를 만들었다. Pi의 `~/rdl-sequence-hex`에 일반·벤치 빌드와 체크섬이 있다. 새 빌드 장입과 실물 검증은 대기 중이다. 앞선 태그·부저 빌드는 장입 후 링크 확인 기한을 넘겨 이전 버전으로 자동 복구됐고, 복구된 서비스에서 `uno_link: true`를 확인했다.
 
+### 제어 시퀀스 인계 반영 · 2026-12-05 · 화면 AI (Claude)
+
+- 기준 `codex/rdl-control-sequence` `e0a024a`(원격 `main` `640db6d` 위) → 브랜치 `ui/control-sequence`. 화면 파일(`twin.html`, `twin.css`, `twin.js`)과 `CHANGELOG.md`, 이 문서만 바꿨다. 서버·펌웨어·메시지 형식 변경 없음.
+- **벤치 흐름 문구.** 인계된 상태 의미대로 `START`(준비 절차), `READY`(입력 가능, `*23#`으로 시험 PIN 변경 안내), `WAIT_REED`(90°, 10초 안에 열었다 닫기), `OPEN`(문 닫기 요청), `REED_OK`(녹색 5초 뒤 자동 잠금), `REED_TIMEOUT`(1초 음 최대 5회), `RETURN`, `STOPPING`, `STOP`, `NOT_READY`, PIN 관련 안내를 고쳤다. 60초 등록과 `*` 수동 복귀 안내, `NO_PIN`·`STAR_LOCK`을 지웠다. PIN 값은 표시하지 않는다.
+- **발견·수정한 화면 버그.** 펌웨어가 `EVT SIM START`·`EVT SIM READY`를 보낸 뒤 `RES SIM OK START`를 보내므로, 성공 응답으로 안내를 덮어쓰면 "준비됐어요"가 "시작했어요"로 바뀌었다. 진행 안내는 이벤트만 바꾸고 응답은 실패일 때만 표시한다.
+- **개발자 직접 개폐.** 무장 중 공통 열기·잠금은 서버가 `SERVO 90/0`으로 바꾸므로, 화면은 무장 안내를 띄우고 결과를 "서보를 90°/0°로 직접 지령했어요"로 표시한다(`res.op`는 `UNLOCK`/`LOCK` 그대로라 요청 시점의 무장 여부로 구분). `MANUAL`에서 자동 잠금 "멈춤", 상태 설명에 일반 제어 복귀 방법을 적었다. 모의 시험 중 각도 적용은 기존대로 비활성(인계의 "필요한 경우" 항목은 사용자 요청이 있을 때 진행).
+- **카메라 감지.** `camera.vision`을 5초마다 읽어 조명(켜짐/꺼짐/알 수 없음)과 사람(있어요/없어요/알 수 없음, 어두울 때 "어두워서 판단 못 함")을 표시한다. `available=false`이면 감지 불가로 표시한다. OpenCV 오류 문구는 그대로 보인다.
+- **실외 패널 키.** 로그인을 끈 운영(DCR-002)에서는 서버가 `DIGIT`만 보내므로 숫자는 가려진 채로 표시된다. 화면 변경 없음.
+- 시험(SIL, 무로그인, Chromium): UI-01 회귀 14/14, 인계 항목 17/17 — 일반 빌드: 카메라 없음 감지 표시, 무장 안내, 무장 열기 "서보 90° 직접 지령", `MANUAL`·자동 잠금 "멈춤", 8.5초 동안 수동 위치 유지, 해제 뒤 일반 잠금 복귀 / 벤치 빌드(`RDL_BENCH_SERVO=1` SIL): `READY` → PIN `WAIT_REED` → 열고 닫음 `REED_OK` → `RETURN` → 열린 채 10초 `REED_TIMEOUT` → 닫음 `REED_OK` → 종료 `STOP`. `make -C firmware test`와 `pytest`는 아래 커밋 메시지에 적는다. 실제 카메라 영상의 조명·사람 표시와 실물 서보는 미검증.
+- 병합 순서: `codex/rdl-control-sequence`가 `main`에 들어간 뒤 이 브랜치를 fast-forward로 합친다.
+- Codex 검토 결과　(대기)
+
