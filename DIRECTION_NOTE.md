@@ -117,5 +117,6 @@
 - 기준 `main` `7094637` → `main`. 사용자가 3D 모형의 완성도가 낮다고 판단해 제거를 요청했다.
 - 삭제: `server/static/twin3d.js`, `server/static/vendor/`(three.js 번들). `twin.html`·`twin.css`·`twin.js`는 UI-02 이전(`db3cf2f`)으로 되돌렸다(평면도 도어 모형, `window.rdlTwin` 제거). 동작 시연도 3D 전용이었으므로 함께 빠졌다. 서버·펌웨어·WebSocket 메시지 변경 없음.
 - 시험: 무로그인 SIL 화면 시험(UI-01 전 항목) 재실행, `make -C firmware test`, `python -m pytest -q tests`. 결과는 커밋 메시지에 적는다.
+- 원격 작업 브랜치 `ui/twin-redesign-ui01`, `ui/twin-redesign`, `auth/dcr-002-no-login`은 사용자 요청으로 GitHub 화면에서 삭제했다. 남은 원격 브랜치는 `main`과 Codex의 `rdl-development-update`다.
 - Codex 검토 결과　해당 없음(화면 파일만 되돌림)
 
