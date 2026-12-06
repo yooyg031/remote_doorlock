@@ -10,6 +10,8 @@ Tailscale로 외부망에서도 트윈을 보며 직접 제어·디버깅할 수
 
 설계 기준: [`docs/RDL_코드설계서.md`](docs/RDL_코드설계서.md) · 작업 규칙: [`CLAUDE.md`](CLAUDE.md) · 실물 배선: [`docs/RDL_시스템ICD.md`](docs/RDL_시스템ICD.md) · 규격서 대비 변경: [`docs/설계변경이력.md`](docs/설계변경이력.md) (DCR-001 웹 서버 Flask → FastAPI)
 
+[저장소 파일 트리와 제출 파일 관리 기준](docs/FILE_TREE.md) · [AI 공동작업 방식](docs/AI_COLLABORATION.md)
+
 ## 1. 실물 없이 PC에서 돌려 보기 (SIL 시뮬레이터)
 펌웨어 판단 로직(`core.cpp`)을 PC에서 그대로 실행하고, 가상 시리얼로 서버와 연결한다.
 ```bash
