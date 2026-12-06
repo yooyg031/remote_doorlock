@@ -1,5 +1,6 @@
 # /etc/systemd/system/rdl.service
-# 설치:  sudo cp deploy/rdl.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now rdl
+# 설치 전 User, WorkingDirectory, ExecStart를 실제 계정과 설치 경로에 맞춘다.
+# 활성화 절차는 README의 Raspberry Pi 설치 항목을 참고한다.
 # 로그:  journalctl -u rdl -f
 [Unit]
 Description=RDL remote door lock server (digital twin)

@@ -14,10 +14,12 @@ Tailscale로 외부망에서도 트윈을 보며 직접 제어·디버깅할 수
 
 ## 1. 실물 없이 PC에서 돌려 보기 (SIL 시뮬레이터)
 펌웨어 판단 로직(`core.cpp`)을 PC에서 그대로 실행하고, 가상 시리얼로 서버와 연결한다.
+가상 시리얼은 POSIX PTY를 사용한다. Windows에서는 WSL의 Linux 환경에서 실행하며, GNU Make와 g++가 필요하다.
 ```bash
 pip install -r requirements.txt
 make -C firmware sim
 ./firmware/build/rdl_sim --link /tmp/rdl-uno --auto      # 터미널 1 — 명령: visitor ok / visitor bad / door open / key 1234#
+cp .env.example .env && chmod 600 .env                   # 처음 설정할 때만 실행
 python -m server.passwd                                    # 출력값을 .env에 (아래 2-3)
 RDL_SERIAL_PORT=/tmp/rdl-uno RDL_COOKIE_SECURE=false RDL_CAMERA=none python -m server   # 터미널 2
 # 브라우저: http://127.0.0.1:8000  → 로그인 없이 바로 트윈 화면 (DCR-002)
@@ -26,16 +28,18 @@ RDL_SERIAL_PORT=/tmp/rdl-uno RDL_COOKIE_SECURE=false RDL_CAMERA=none python -m s
 ## 2. 라즈베리파이 설치
 1. 패키지
    ```bash
-   sudo apt install -y python3-venv python3-picamera2 git
-   git clone <저장소> ~/rdl && cd ~/rdl
+   sudo apt install -y python3-venv python3-picamera2 python3-opencv git
+   git clone https://github.com/yooyg031/remote_doorlock.git ~/rdl && cd ~/rdl
    python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r requirements.txt
+   .venv/bin/python -c 'import cv2; from picamera2 import Picamera2; print(cv2.__version__)'
    ```
+   Picamera2는 영상 획득에, OpenCV는 조명과 사람 감지에 사용한다. [Raspberry Pi 카메라 설치 안내](https://www.raspberrypi.com/documentation/accessories/camera-software.html)
 2. 시리얼 장치 이름 고정 (선택): `sudo cp deploy/99-rdl-uno.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger`
-3. 설정: `cp .env.example .env && chmod 600 .env` → `.venv/bin/python -m server.passwd` 출력값을 `.env`에 넣는다.
-4. 자동 실행: `sudo cp deploy/rdl.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now rdl`
+3. 설정: 처음 설치할 때 `cp .env.example .env && chmod 600 .env`를 실행하고, `.venv/bin/python -m server.passwd` 출력값을 `.env`에 넣는다. udev 별칭을 사용하지 않으면 `RDL_SERIAL_PORT`를 실제 장치 경로로 지정한다. 예시의 `RDL_LOGIN_REQUIRED=false`는 개발용 기본값이다. 1주차 실물 장입은 `RDL_LOGIN_REQUIRED=true`로 확인했으며, 재현 시 관리자 사용자명과 비밀번호 해시를 설정한다.
+4. 자동 실행: `sudo cp deploy/rdl.service /etc/systemd/system/rdl.service` 후 `sudoedit /etc/systemd/system/rdl.service`에서 `User`, `WorkingDirectory`, `ExecStart`를 설치한 계정과 절대 경로에 맞춘다. 해당 계정에 시리얼 장치 접근 권한이 있는지 확인하고 `sudo systemctl daemon-reload && sudo systemctl enable --now rdl`을 실행한다. `systemctl status rdl`과 `curl -fsS http://127.0.0.1:8000/healthz`로 서비스와 통신 상태를 확인한다.
 5. 외부 접속 (Tailscale): 서버는 `127.0.0.1:8000`에만 열려 있다. tailnet 안에 HTTPS로 내보낸다.
    ```bash
-   sudo tailscale serve --bg 8000        # 명령 형식은 버전마다 다름 — `tailscale serve --help`로 확인 (확실하지 않음)
+   sudo tailscale serve --bg 8000
    tailscale serve status                # https://<기기이름>.<tailnet>.ts.net
    ```
    스마트폰에 Tailscale 앱을 설치하고 같은 계정으로 로그인한 뒤 위 주소로 접속한다. `tailscale ping <라즈베리파이>`로 direct 연결 여부를 확인한다.
@@ -43,14 +47,14 @@ RDL_SERIAL_PORT=/tmp/rdl-uno RDL_COOKIE_SECURE=false RDL_CAMERA=none python -m s
 웹 로그인 없이 실행하면 Pi는 루프백 주소에서만 시작하고, HTTP와 WebSocket의 실제 연결 상대도 루프백이어야 한다. Pi를 Serve 전용으로 운영한다면 `.env`에 `RDL_TAILSCALE_IDENTITY_REQUIRED=true`를 설정해 Tailscale Serve의 사용자 식별 헤더가 없는 요청을 차단할 수 있다. 로컬 `/healthz`는 상태 점검용으로 유지된다. 원격 제어 권한은 tailnet의 Grants 또는 ACL로 제한하고 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)를 사용한다. 공개 Funnel이나 범용 로컬 프록시에 연결하면 루프백 확인만으로 해당 경로의 사용자 권한을 판단할 수 없다.
 
 ## 3. 아두이노 업로드
-- Arduino IDE 2.x에서 `firmware/rdl_door/rdl_door.ino` 열기 → 라이브러리 관리자에서 **Keypad** (Mark Stanley, Alexander Brevig) 설치 → 보드 *Arduino Uno* → 업로드.
+- Arduino IDE 2.x에서 `firmware/rdl_door/rdl_door.ino`를 열고 **Keypad** (Mark Stanley, Alexander Brevig)와 Arduino **Servo** 라이브러리를 설치한다. 보드에서 *Arduino Uno*를 선택하여 업로드한다.
 - 리드 스위치 극성 `REED_CLOSED_LEVEL`을 실물로 확인한다. 시제품 초기 PIN은 `1234`이며 개인 PIN은 `RDL_DEVICE_PIN`으로 설정한다.
 - 일반용과 벤치용의 Uno 빌드 크기, 시험 결과와 장입 여부는 개발 이력에 기록한다.
 - GitHub Actions의 `Arduino Uno builds`에서 일반용 `rdl-uno-normal`과 벤치용 `rdl-uno-bench`의 HEX와 SHA-256을 받는다.
 
 ## 4. 시험
 ```bash
-make -C firmware test          # 펌웨어 코어 30항목
+make -C firmware test          # 일반 모드 펌웨어 코어
 python -m pytest -q tests      # 프레임 규약 + 시뮬레이터↔서버↔WebSocket 통합
 ```
 통합 시험 내용: 로그인·시도 제한, 원격 열기(서보 중간 각도 전달), 리드 스위치 이벤트, 문짝 열림 시 잠금 거부, 문 미개방 7초 재잠금·문 닫힘 후 2초 자동 잠금, 개발자 인터록, 현장 키패드, 무응답 시 재전송·실패 처리, 기록 API·CSV.
@@ -59,7 +63,7 @@ python -m pytest -q tests      # 프레임 규약 + 시뮬레이터↔서버↔W
 ```bash
 python tools/weekly_report.py --week 1      # → reports/RDL_주간개발보고서_1주차.docx
 ```
-커밋 메시지는 `[RDL-LOC-001] 키패드 PIN 비교 구현` 형식. 일정 실적·시험·이슈는 `docs/progress.json`에 적는다.
+커밋 메시지는 `[RDL-LOC-001] 키패드 PIN 비교 구현` 형식으로 작성한다. 일정 실적은 `docs/progress.json`의 `weeks.<주차>.wbs_actual`에 WBS 번호별로 저장하고, 같은 주차에 시험·이슈·차주 계획을 적는다. [1주차 장입 이력](DIRECTION_NOTE.md#piuno-실물-장입--2026-12-06--codex)
 
 ## 6. 점검 체크리스트
 | # | 항목 | 처리 |

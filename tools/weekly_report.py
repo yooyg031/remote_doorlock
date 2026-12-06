@@ -47,19 +47,19 @@ def git_commits(repo: Path, start: date, end: date) -> list[dict]:
     return rows
 
 
-def planned_pct(start: date, end: date, until: date) -> int:
+def planned_pct(start: date, end: date, until: date) -> float:
     if until < start:
         return 0
     total = (end - start).days + 1
     done = min((until - start).days + 1, total)
-    return round(100 * done / total)
+    return 100 * done / total
 
 
-def status_of(plan: int, actual: int) -> str:
+def status_of(plan: float, actual: int) -> str:
     if actual >= 100:
         return "완료"
     if plan == 0:
-        return "예정"
+        return "선행" if actual > 0 else "예정"
     if actual + 10 < plan:
         return "지연"
     return "진행"
@@ -226,7 +226,8 @@ def build(week: int, repo: Path, progress: dict, out_dir: Path) -> Path:
     ], [3.0, 5.5, 3.0, 5.5])
 
     # 일정 진척
-    wbs = progress.get("wbs", [])
+    week_actual = wk.get("wbs_actual", {})
+    wbs = [dict(w, actual=week_actual.get(w["no"], w.get("actual", 0))) for w in progress.get("wbs", [])]
     rows, plan_sum, act_sum = [], 0, 0
     for w in wbs:
         s, e = date.fromisoformat(w["start"]), date.fromisoformat(w["end"])
@@ -234,12 +235,12 @@ def build(week: int, repo: Path, progress: dict, out_dir: Path) -> Path:
         act = int(w.get("actual", 0))
         plan_sum += plan
         act_sum += act
-        rows.append([w["no"], w["task"], f"{s:%m/%d}–{e:%m/%d}", f"{plan}%", f"{act}%", status_of(plan, act)])
+        rows.append([w["no"], w["task"], f"{s:%m/%d}–{e:%m/%d}", f"{plan:.1f}%", f"{act}%", status_of(plan, act)])
     n = max(1, len(wbs))
 
     heading(doc, "1. 금주 요약")
     summary = list(wk.get("summary", []))
-    summary.append(f"진척률: 계획 {round(plan_sum / n)}% / 실적 {round(act_sum / n)}% (단계 평균)")
+    summary.append(f"진척률: 계획 {plan_sum / n:.1f}% / 실적 {act_sum / n:.1f}% (WBS 동일 가중 평균)")
     summary.append(f"금주 커밋 {len(commits)}건, 연결된 요구번호 {len({r for c in commits for r in expand_req(c['req'])})}개")
     for s in summary:
         bullet(doc, s)
