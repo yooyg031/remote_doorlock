@@ -7,6 +7,7 @@
 #include "proto.h"
 #include "core.h"
 #include "pin_store.h"
+#include "sonar.h"
 
 static const byte ROWS = 4, COLS = 4;
 static char keymap[ROWS][COLS] = {
@@ -28,30 +29,7 @@ static bool reedStable = true;
 static bool reedRaw = true;
 static uint32_t reedChangedAt = 0;
 static uint32_t lastUs = 0;
-static uint32_t servoChangedAt = 0;
-static const uint16_t SONAR_SETTLE_MS = 450;
-static uint8_t distanceCount = 0;
-static int distanceSamples[3];
-
-static void publishDistance(int cm) {
-  if (cm < 2 || cm >= US_INVALID_CM) {
-    distanceCount = 0;
-    core.invalidateDistance();
-    return;
-  }
-  if (distanceCount < 3) {
-    distanceSamples[distanceCount++] = cm;
-    if (distanceCount < 3) return;
-  } else {
-    distanceSamples[0] = distanceSamples[1];
-    distanceSamples[1] = distanceSamples[2];
-    distanceSamples[2] = cm;
-  }
-  const int a = distanceSamples[0], b = distanceSamples[1], c = distanceSamples[2];
-  const int lower = a < b ? a : b;
-  const int upper = a > b ? a : b;
-  core.setDistance(c < lower ? lower : (c > upper ? upper : c));
-}
+static Sonar sonar;
 
 static PinStore<32, PIN_MIN_LEN, PIN_MAX_LEN> normalStore;
 static bool saveNormalPin(const char* pin) { return normalStore.save(pin); }
@@ -111,7 +89,7 @@ void setup() {
   lastServo = core.servoDeg();
   servo.write(lastServo);
   servo.attach(PIN_SERVO);
-  servoChangedAt = now;
+  sonar.motion(now);
 #if RDL_BENCH_SERVO
   setupTestPin();
 #endif
@@ -138,22 +116,25 @@ void loop() {
   if (reedRaw != reedStable && now - reedChangedAt >= REED_DEBOUNCE_MS) {
     reedStable = reedRaw;
     core.setDoorClosed(reedStable);
+    if (reedStable) sonar.motion(now);
   }
 
   // ④ 초음파 (100 ms 주기, pulseIn 최대 12 ms)
-  core.tick(millis());
+  const uint32_t tickAt = millis();
+  const int distance = sonar.distance(tickAt);
+  core.setDistance(distance, sonar.fresh());
+  core.tick(tickAt);
 
   const int deg = core.servoDeg();
   if (deg != lastServo) {
     servo.write(deg);
     lastServo = deg;
-    servoChangedAt = millis();
-    distanceCount = 0;
-    core.invalidateDistance();
+    sonar.motion(millis());
   }
-  if (now - lastUs >= US_PERIOD_MS && millis() - servoChangedAt >= SONAR_SETTLE_MS) {
-    lastUs = now;
-    publishDistance(readDistanceCm());
+  const uint32_t sampleAt = millis();
+  if (sampleAt - lastUs >= US_PERIOD_MS && sonar.ready(sampleAt)) {
+    lastUs = sampleAt;
+    sonar.sample(sampleAt, readDistanceCm());
   }
   digitalWrite(PIN_LED_G, core.ledG() ? HIGH : LOW);
   digitalWrite(PIN_LED_R, core.ledR() ? HIGH : LOW);

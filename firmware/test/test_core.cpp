@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include "../rdl_door/core.h"
+#include "../rdl_door/sonar.h"
 #include "../rdl_door/proto.h"
 
 static std::vector<std::string> out;
@@ -215,6 +216,46 @@ int main() {
   CHECK(has("입력 차단 해제") && c.fsm() == F_LOCKED, "30 s 후 차단 해제");
   cmd("CMD,030,UNLOCK"); run(400);
   CHECK(c.fsm() == F_UNLOCKED, "원격 열기는 정상 동작");
+
+  {
+    Sonar sonar;
+    sonar.sample(0, 30);
+    sonar.sample(100, 31);
+    sonar.sample(200, 29);
+    CHECK(sonar.distance(200) == 30 && sonar.fresh(), "initial median");
+    for (uint32_t ms = 300; ms <= 600; ms += 10) sonar.motion(ms);
+    CHECK(!sonar.ready(1049) && !sonar.fresh() && sonar.distance(1049) == 30,
+          "closing holds last distance through servo motion and settling");
+    sonar.sample(1050, 170);
+    sonar.sample(1150, 175);
+    sonar.sample(1250, 30);
+    CHECK(sonar.distance(1250) == 30 && !sonar.fresh(), "reject two reflected echoes after closure");
+    sonar.sample(1350, 31);
+    CHECK(sonar.distance(1350) == 31 && sonar.fresh(), "stable distance recovered");
+    sonar.sample(1450, US_INVALID_CM);
+    CHECK(sonar.distance(1450) == 31 && !sonar.fresh(), "one missed echo does not clear display");
+    sonar.sample(1550, 151);
+    sonar.sample(1650, 149);
+    sonar.sample(1750, 150);
+    CHECK(sonar.distance(1750) == 150 && sonar.fresh(), "actual movement accepted after three samples");
+    sonar.sample(1850, 5);
+    sonar.sample(1950, 6);
+    CHECK(sonar.distance(1950) == 150, "two short echoes cannot imply approach");
+    sonar.motion(2000);
+    CHECK(sonar.distance(3149) == 150 && sonar.distance(3150) == US_INVALID_CM,
+          "continuous loss expires last measurement");
+    sonar.motion(UINT32_MAX - 200);
+    CHECK(!sonar.ready(248) && sonar.ready(249), "settling survives clock rollover");
+  }
+  reset();
+  c.setDistance(30); run(800);
+  c.setDistance(30, false); run(1100);
+  CHECK(!has("방문객 접근"), "held distance does not start session");
+  c.setDistance(30); run(1100);
+  c.setDistance(150, false); run(2100);
+  CHECK(has("방문객 접근") && !has("세션 종료"), "held distance does not end session");
+  c.invalidateDistance(); run(2100);
+  CHECK(has("세션 종료"), "sustained range loss ends session");
 
   // 초음파 세션
   reset();

@@ -22,7 +22,7 @@ class RdlCore {
   void configureTestPin(const char* saved, void (*save)(const char*));
   void invalidateDistance();
   void setDoorClosed(bool closed);         // 디바운스된 리드 스위치 값
-  void setDistance(int cm);                // 초음파 거리 (측정 실패 = US_INVALID_CM)
+  void setDistance(int cm, bool fresh = true);                // 초음파 거리 (측정 실패 = US_INVALID_CM)
 
   // 출력 — 호출 측이 실제 핀에 반영
   int  servoDeg() const { return servo_; }
@@ -107,6 +107,7 @@ class RdlCore {
   void (*saveTestPin_)(const char*) = 0;
 
   int dist_ = US_INVALID_CM;
+  bool distanceFresh_ = false;
   bool session_ = false, nearOn_ = false, farOn_ = false, sessOk_ = false;
   uint32_t nearSince_ = 0, farSince_ = 0;
   uint8_t attempts_ = 0;

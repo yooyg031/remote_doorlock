@@ -244,8 +244,9 @@ void RdlCore::tick(uint32_t now) {
   }
 
   // 7) 초음파 세션
-  bool near = dist_ > 0 && dist_ <= US_NEAR_CM;
-  bool far = dist_ > US_FAR_CM || dist_ <= 0;
+  const bool near = distanceFresh_ && dist_ > 0 && dist_ <= US_NEAR_CM;
+  // A brief hold is neutral. Sustained loss still ends an abandoned session.
+  const bool far = dist_ == US_INVALID_CM || (distanceFresh_ && dist_ > US_FAR_CM);
   if (!session_) {
     if (near) {
       if (!nearOn_) { nearOn_ = true; nearSince_ = now_; }
@@ -352,11 +353,12 @@ void RdlCore::clearPinInput() {
 }
 
 void RdlCore::invalidateDistance() {
-  dist_ = US_INVALID_CM;
+  setDistance(US_INVALID_CM, false);
 }
 
-void RdlCore::setDistance(int cm) {
+void RdlCore::setDistance(int cm, bool fresh) {
   dist_ = cm;
+  distanceFresh_ = fresh;
 }
 
 void RdlCore::configureTestPin(const char* saved, void (*save)(const char*)) {
@@ -388,7 +390,6 @@ const char* RdlCore::simulationUnlock() {
   sawReedOpen_ = !doorClosed_;
   sawReedClose_ = false;
   target_ = SERVO_UNLOCK_DEG;
-  invalidateDistance();
   simAuthAt_ = now_;
   setSimulation(SIM_RELEASING, "WAIT_REED");
   return 0;
