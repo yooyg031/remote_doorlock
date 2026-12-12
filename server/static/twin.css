@@ -100,7 +100,7 @@ a{color:var(--blue)}
 .v-lock{color:var(--red)} .v-open{color:var(--green)} .v-warn{color:var(--amber)}
 
 /* 미확인(UI-01): 마지막 값임을 흐리게 */
-.stale .facts dd,.stale .tile svg,.stale .row-val{opacity:.4}
+.stale .facts dd,.stale .tile svg,.stale .row-val:not(#notifierVal):not(#rfidStatus){opacity:.4}
 
 /* ── 도어 모형 ─────────────────────────── */
 .views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 12px}

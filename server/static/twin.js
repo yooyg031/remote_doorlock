@@ -20,7 +20,10 @@ let simActive = false, simMuted = false, lastStateKey = '';
 // UI-01: 화면의 잠금 상태는 '지금 받고 있는' 텔레메트리일 때만 현재값으로 쓴다.
 // 서버가 hello로 넘겨 주는 마지막 값, 연결 복구 직후, Uno 재부팅 직후, 3초 이상 수신이 없을 때는 미확인으로 본다.
 let live = false, staleReason = 'wait', lastLiveAt = 0;
-const TLM_STALE_MS = 3000;   // 펌웨어는 변화가 없어도 2 Hz(TLM_IDLE_MS 500)로 보낸다
+// 펌웨어는 변화가 없어도 2 Hz(TLM_IDLE_MS 500)로 보낸다. UI-05: 무응답 2초 기준(TC-04)을 넘기지 않도록
+// 3회 연속 미수신(1.5 s)에서 미확인으로 바꾸고 0.1 s마다 검사한다 → 마지막 수신 후 최대 1.6 s.
+const TLM_STALE_MS = 1500;
+let stateSince = new Date();
 function markStale(reason) { live = false; staleReason = reason; renderStatus(); updateButtons(); }
 // 벤치 시퀀스(e0a024a): config.h BENCH_REED_WAIT_MS 10 s, BENCH_CLOSED_LED_MS 5 s, BENCH_ALARM 1 s × 5, LOCKOUT_MS 30 s.
 // PIN 값은 화면에 쓰지 않는다. 60초 등록 제한과 '*' 단독 복귀는 펌웨어에서 없어졌다.
@@ -116,7 +119,7 @@ const RFID_RESULT = { commanded: '열기 지령 전달', rejected: '열기 거�
 // e0a024a부터는 등록 없이 태그 접촉당 한 번 열기를 요청한다(enabled 항상 true)
 function rfidHealth() {
   const r = rfidInfo;
-  if (!r) return '확인 중';
+  if (!r) return healthState === 'fail' ? '확인 안 됨' : '확인 중';
   if (!r.enabled) return '등록 카드 없음';
   if (r.reader?.error) return '리더 오류';
   if (!r.reader?.version) return '리더 확인 중';
@@ -124,15 +127,51 @@ function rfidHealth() {
   const t = new Date(r.last_result.ts * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
   return `${RFID_RESULT[r.last_result.code] || r.last_result.code} (${t})`;
 }
+// 상태 조회 결과: 'wait'(아직 없음) | 'ok' | 'fail'(네트워크 오류·HTTP 오류·세션 만료·형식 오류)
+let healthState = 'wait', healthWhy = '';
 async function pollHealth() {
+  let h = null;
   try {
     const res = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
-    if (!res.ok) return;
-    const h = await res.json();
-    rfidInfo = h.rfid || null;                     // 시험 모드에서는 /api/hardware-test가 RFID 줄을 더 자주 갱신
-    if (!simulationAvailable) showRfid();
-    showVision(h.camera);
-  } catch { /* 다음 주기에 다시 */ }
+    if (res.status === 401) throw new Error('로그인이 만료됐어요');
+    if (!res.ok) throw new Error(`상태 조회 실패 (HTTP ${res.status})`);
+    h = await res.json();
+    if (!h || typeof h !== 'object') throw new Error('상태 응답 형식 오류');
+    healthState = 'ok'; healthWhy = '';
+  } catch (e) {
+    healthState = 'fail';
+    healthWhy = e?.name === 'TimeoutError' ? '상태 조회 시간 초과' : (e?.message && !/fetch/i.test(e.message) ? e.message : '상태 조회 실패');
+  }
+  rfidInfo = h?.rfid || null;                      // 시험 모드에서는 /api/hardware-test가 RFID 줄을 더 자주 갱신
+  if (!simulationAvailable) showRfid();
+  showVision(h ? h.camera : { available: false, vision: { error: healthWhy } });
+  showNotifier(h ? h.notifier : undefined);
+}
+
+// UI-04 Telegram 진단(EVT-003): notifier {enabled, sent, failed}. sent·failed는 서버가 Telegram API에 보낸 처리 결과이고
+// 휴대폰 수신 여부는 아니다(TC-06에서 따로 확인). 필드 누락·조회 실패는 '확인 안 됨'으로 표시한다.
+let lastNotifierFailed = null;
+function showNotifier(n) {
+  const val = $('notifierVal'), sub = $('notifierSub');
+  const valid = n && typeof n.enabled === 'boolean' && Number.isInteger(n.sent) && Number.isInteger(n.failed);
+  if (!valid) {
+    val.textContent = '확인 안 됨'; val.className = 'row-val v-warn';
+    sub.textContent = healthState === 'fail' ? healthWhy : (n === undefined && healthState === 'ok' ? '서버가 알림 상태를 보내지 않았어요' : '상태를 받지 못했어요');
+    lastNotifierFailed = null;
+    return;
+  }
+  if (!n.enabled) {
+    val.textContent = '꺼짐'; val.className = 'row-val';
+    sub.textContent = '봇 토큰이나 채팅 ID가 설정되지 않았어요';
+    lastNotifierFailed = n.failed;
+    return;
+  }
+  const rising = lastNotifierFailed != null && n.failed > lastNotifierFailed;
+  lastNotifierFailed = n.failed;
+  val.textContent = `켜짐, 성공 ${n.sent} 실패 ${n.failed}`;
+  val.className = 'row-val' + (n.failed > 0 ? ' v-warn' : ' v-open');
+  sub.textContent = rising ? '방금 전송 실패가 늘었어요. 서버 로그와 네트워크를 확인해 주세요.'
+    : '서버가 Telegram에 보낸 결과예요. 휴대폰 수신은 따로 확인해요.';
 }
 
 // 카메라 감지(e0a024a): camera.vision {light, person: true|false|null, brightness, ts, error}
@@ -143,6 +182,11 @@ function showVision(cam) {
   if (!v) { box.hidden = true; return; }           // 이 필드가 없는 서버 버전
   box.hidden = false;
   const set = (id, text, tone) => { const el = $(id); el.textContent = text; el.className = 'row-val' + (tone ? ' v-' + tone : ''); };
+  if (healthState === 'fail') {
+    set('visLight', '알 수 없음'); set('visPerson', '알 수 없음');
+    $('visNote').textContent = healthWhy;
+    return;
+  }
   if (!cam.available) {
     set('visLight', '알 수 없음'); set('visPerson', '알 수 없음');
     $('visNote').textContent = '카메라가 연결되지 않아 감지할 수 없어요.';
@@ -310,21 +354,23 @@ function renderStatus() {
   if (!wsOn) [word, state, line] = ['서버 연결 끊김', 'offline', '라즈베리파이 서버에 다시 연결하고 있어요. 지금은 열거나 잠글 수 없어요.'];
   else if (!link) [word, state, line] = ['아두이노 연결 끊김', 'offline', '라즈베리파이와 아두이노 사이 USB 연결에서 응답이 없어요. 지금은 열거나 잠글 수 없어요.'];
   else if (!live && staleReason === 'boot') [word, state, line] = ['아두이노 재시작', 'unknown', '아두이노가 다시 켜졌어요. 새 상태를 받을 때까지 열거나 잠글 수 없어요.'];
-  else if (!live && staleReason === 'timeout') [word, state, line] = ['상태 미확인', 'offline', '아두이노 상태가 3초 넘게 오지 않아요. 확인될 때까지 열거나 잠글 수 없어요.'];
+  else if (!live && staleReason === 'timeout') [word, state, line] = ['상태 미확인', 'offline', `아두이노 상태가 ${TLM_STALE_MS / 1000}초 넘게 오지 않아요. 확인될 때까지 열거나 잠글 수 없어요.`];
   else if (!live) [word, state, line] = ['상태 확인 중', 'unknown', '연결됐어요. 아두이노의 새 상태를 기다리고 있어요.'];
   else [word, state] = STATE[tlm.fsm] || [tlm.fsm, 'unknown'];
   const key = word + state;
   if (key !== lastStateKey) {         // 바뀔 때만 갱신 → 화면낭독기는 변화만 읽는다
     lastStateKey = key;
+    stateSince = new Date();
     $('stateWord').textContent = word;
     $('statusBand').dataset.state = state;
+    $('statusBand').dataset.since = stateSince.toISOString();   // UI-05 표시 시각 기록용
   }
   document.body.classList.toggle('stale', !live);   // 현재값이 아니면 상태 사실·도면·부품표를 흐리게
-  if (line) setText('doorCycle', line + lastObserved());
+  if (line) setText('doorCycle', `${line} ${clock(stateSince.getTime() / 1000).slice(0, 8)}부터 이 상태예요.` + lastObserved());
 }
 setInterval(() => {                    // 수신 지연 감시
   if (live && performance.now() - lastLiveAt > TLM_STALE_MS) markStale('timeout');
-}, 500);
+}, 100);
 
 // ── 텔레메트리 반영 ─────────────────────────────────────
 function applyTlm(m) {
@@ -482,7 +528,8 @@ function mon(dir, raw, note, lat, warn, ts) {
 
 // ── 제어 ────────────────────────────────────────────────
 const OP_KO = { UNLOCK: '열기', LOCK: '잠금', PING: 'PING', SERVO: '서보 각도', LED: 'LED', BUZZ: '부저', SIM: '모의 시험', MUTE: '음소거' };
-function lastCmd(text, tone) { const el = $('lastCmd'); el.textContent = text; el.className = 'last-cmd' + (tone === true ? ' err' : tone ? ' ' + tone : ''); }
+// UI-05: 결과마다 표시 시각을 앞에 붙여 실물 시험(TC-04)에서 스톱워치와 대조할 수 있게 한다
+function lastCmd(text, tone) { const el = $('lastCmd'); el.textContent = `${clock().slice(0, 8)} ${text}`; el.className = 'last-cmd' + (tone === true ? ' err' : tone ? ' ' + tone : ''); }
 
 function sendCmd(op, extra = {}) {
   if (pending && MOTION.has(op)) return;
