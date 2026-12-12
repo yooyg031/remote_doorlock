@@ -18,6 +18,7 @@ class RdlCore {
   void onFrame(char* body, uint32_t receivedAt);  // 프레임 처리 시점의 장치 시각
   void onRxError(RxResult r);
   void onKey(char k);
+  void setPinWriter(bool (*save)(const char*)) { savePin_ = save; }
   void configureTestPin(const char* saved, void (*save)(const char*));
   void invalidateDistance();
   void setDoorClosed(bool closed);         // 디바운스된 리드 스위치 값
@@ -52,6 +53,12 @@ class RdlCore {
   uint32_t relockDelay() const;
   void startUnlockWindow();
   void clearPinInput();
+  void cancelPinChange();
+  void pinTone(bool success);
+  enum PinStep : uint8_t { AUTH, CURRENT, NEW_PIN, CONFIRM_PIN };
+  PinStep pinStep_ = AUTH;
+  char candidate_[PIN_MAX_LEN + 1] = {};
+  bool (*savePin_)(const char*) = nullptr;
   void res(int seq, const char* op, bool ok, const char* msg);
   void evt(const char* src, const char* msg);
   void telemetry(bool force);
@@ -105,14 +112,14 @@ class RdlCore {
   uint8_t attempts_ = 0;
 
   // 표시
-  uint32_t gBlinkUntil_ = 0, rBlinkUntil_ = 0, buzzUntil_ = 0, buzzPatStart_ = 0, buzzPatUntil_ = 0;
-  enum MotionTone : uint8_t { TONE_NONE, TONE_OPEN, TONE_CLOSE };
+  uint32_t gBlinkUntil_ = 0, rBlinkUntil_ = 0, buzzUntil_ = 0;
+  enum MotionTone : uint8_t { TONE_NONE, TONE_OPEN, TONE_CLOSE, PIN_OK, PIN_ERROR };
   MotionTone motionTone_ = TONE_NONE;
   uint32_t motionToneAt_ = 0;
 
   // 일련번호 · 텔레메트리
   uint16_t eseq_ = 0, tseq_ = 0;
   uint32_t lastTlm_ = 0;
-  char lastTlmBody_[RDL_FRAME_MAX];
+  char lastTlmBody_[64];
   bool forceTlm_ = true;
 };

@@ -4,6 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __AVR__
+#include <avr/pgmspace.h>
+#define RDL_FORMAT(buf, size, fmt, ...) snprintf_P(buf, size, PSTR(fmt), __VA_ARGS__)
+#else
+#define RDL_FORMAT snprintf
+#endif
+
 // 한글 메시지 (원문 요구 R3의 "문 열림"/"문 닫힘" 문자열 그대로)
 static const char* MSG_OPEN = "문 열림";
 static const char* MSG_CLOSED = "문 닫힘";
@@ -27,7 +34,7 @@ void RdlCore::begin(uint32_t now, SendFn send, const char* pin, bool doorClosed)
   lastRes_[0] = '\0';
   lease_[0] = '\0';
   lastTlmBody_[0] = '\0';
-  clearPinInput();
+  cancelPinChange();
   doorOpenSince_ = now;
   evt("SYS", "BOOT");
 }
@@ -67,6 +74,9 @@ bool RdlCore::buzzer() const {
   }
   if (doorAlert_ && ((now_ - doorAlertAt_) / 250) % 2 == 0) return true;
   const uint32_t toneElapsed = now_ - motionToneAt_;
+  if (motionTone_ == PIN_ERROR && toneElapsed < 1000) return toneElapsed % 200 < 100;
+  if (motionTone_ == PIN_OK && toneElapsed < 1000)
+    return toneElapsed < 100 || (toneElapsed >= 250 && toneElapsed < 650);
   if (motionTone_ == TONE_OPEN && toneElapsed < 1000) {
     if (toneElapsed < 400) return toneElapsed % 200 < 100;
     return toneElapsed >= 500 && (toneElapsed - 500) % 200 < 100;
@@ -74,11 +84,17 @@ bool RdlCore::buzzer() const {
   if (motionTone_ == TONE_CLOSE && toneElapsed < 700) return toneElapsed % 200 < 100;
   if (sim_ != SIM_OFF) return false;
   if (buzzUntil_ > now_) return true;
-  if (buzzPatUntil_ > now_) return (((now_ - buzzPatStart_) / 150) & 1) == 0;  // 150 ms 간격 3회
   return false;
 }
 
+void RdlCore::pinTone(bool success) {
+  motionTone_ = success ? PIN_OK : PIN_ERROR;
+  motionToneAt_ = now_;
+}
+
 void RdlCore::playMotionTone(bool opened) {
+  // 인증음 도중 서보가 도착해도 두 패턴을 겹치지 않는다.
+  if ((motionTone_ == PIN_OK || motionTone_ == PIN_ERROR) && now_ - motionToneAt_ < 1000) return;
   motionTone_ = opened ? TONE_OPEN : TONE_CLOSE;
   motionToneAt_ = now_;
 }
@@ -86,7 +102,7 @@ void RdlCore::playMotionTone(bool opened) {
 // ── 송신 도우미 ─────────────────────────────────────────
 void RdlCore::res(int seq, const char* op, bool ok, const char* msg) {
   char b[RDL_FRAME_MAX];
-  snprintf(b, sizeof b, "RES,%03d,%s,%s,%s", seq < 0 ? 0 : seq % 1000, op, ok ? "OK" : "ERR", msg);
+  RDL_FORMAT(b, sizeof b, "RES,%03d,%s,%s,%s", seq < 0 ? 0 : seq % 1000, op, ok ? "OK" : "ERR", msg);
   if (seq >= 0) { lastSeq_ = seq; strncpy(lastRes_, b, sizeof lastRes_); lastRes_[sizeof lastRes_ - 1] = '\0'; }
   if (send_) send_(b);
   forceTlm_ = true;
@@ -94,7 +110,7 @@ void RdlCore::res(int seq, const char* op, bool ok, const char* msg) {
 
 void RdlCore::evt(const char* src, const char* msg) {
   char b[RDL_FRAME_MAX];
-  snprintf(b, sizeof b, "EVT,%03u,%s,%s", (unsigned)(eseq_ % 1000), src, msg);
+  RDL_FORMAT(b, sizeof b, "EVT,%03u,%s,%s", (unsigned)(eseq_ % 1000), src, msg);
   eseq_++;
   if (send_) send_(b);
   forceTlm_ = true;
@@ -159,7 +175,7 @@ void RdlCore::complete() {
     else if (s == SRC_AUTO) evt("AUTO", MSG_CLOSED);
   } else if (op == OP_SERVO) {
     char v[8];
-    snprintf(v, sizeof v, "%d", servo_);
+    RDL_FORMAT(v, sizeof v, "%d", servo_);
     res(seq, "SERVO", true, v);
   }
 }
@@ -204,7 +220,9 @@ void RdlCore::tick(uint32_t now) {
 
   if (sim_ == SIM_OFF) {
     if (doorAlert_ && now_ - doorAlertAt_ >= DOOR_ALERT_MS) doorAlert_ = false;
-    if ((klen_ || normalPinOverflow_) && now_ - normalPinAt_ >= PIN_IDLE_MS) clearPinInput();
+    if ((pinStep_ != AUTH && (!doorClosed_ || fsm() != F_LOCKED)) ||
+        ((pinStep_ != AUTH || klen_) && now_ - normalPinAt_ >= PIN_IDLE_MS))
+      cancelPinChange();
     if (relockDelay() == 0) requestLock(SRC_AUTO, -1);
   }
 
@@ -241,7 +259,7 @@ void RdlCore::tick(uint32_t now) {
       if (!farOn_) { farOn_ = true; farSince_ = now_; }
       if (now_ - farSince_ >= US_LEAVE_MS) {
         char m[40];
-        snprintf(m, sizeof m, "세션 종료 %u회 %s", (unsigned)attempts_,
+        RDL_FORMAT(m, sizeof m, "세션 종료 %u회 %s", (unsigned)attempts_,
                  attempts_ == 0 ? "미입력" : (sessOk_ ? "성공" : "실패"));
         session_ = false; farOn_ = false;
         evt("ULTRA", m);
@@ -259,7 +277,7 @@ void RdlCore::telemetry(bool force) {
   const unsigned relock = remaining == UINT32_MAX ? 0 : (unsigned)((remaining + 999) / 1000);
   const unsigned wait = remaining == UINT32_MAX ? 0 : (autoCycle_ == AUTO_WAIT_LOCK ? 2 : 1);
   char content[64];
-  snprintf(content, sizeof content, "F=%u,L=%u,S=%d,R=%u,D=%d,K=%u,N=%u,T=%u,G=%u,E=%u,B=%u,W=%u",
+  RDL_FORMAT(content, sizeof content, "F=%u,L=%u,S=%d,R=%u,D=%d,K=%u,N=%u,T=%u,G=%u,E=%u,B=%u,W=%u",
            (unsigned)f, servo_ == SERVO_LOCK_DEG && target_ == SERVO_LOCK_DEG ? 1u : 0u, servo_, doorClosed_ ? 0u : 1u, dist_, (unsigned)klen_,
            (unsigned)fails_, relock, ledG() ? 1u : 0u, ledR() ? 1u : 0u, buzzer() ? 1u : 0u, wait);
   bool changed = strcmp(content, lastTlmBody_) != 0;
@@ -271,7 +289,7 @@ void RdlCore::telemetry(bool force) {
   lastTlm_ = now_;
   forceTlm_ = false;
   char b[RDL_FRAME_MAX];
-  snprintf(b, sizeof b, "TLM,%03u,%s", (unsigned)(tseq_ % 1000), content);
+  RDL_FORMAT(b, sizeof b, "TLM,%03u,%s", (unsigned)(tseq_ % 1000), content);
   tseq_++;
   if (send_) send_(b);
 }
@@ -321,6 +339,12 @@ uint32_t RdlCore::relockDelay() const {
   return elapsed >= timeout ? 0 : timeout - elapsed;
 }
 
+void RdlCore::cancelPinChange() {
+  pinStep_ = AUTH;
+  memset(candidate_, 0, sizeof candidate_);
+  clearPinInput();
+}
+
 void RdlCore::clearPinInput() {
   memset(keys_, 0, sizeof keys_);
   klen_ = 0;
@@ -341,7 +365,7 @@ void RdlCore::configureTestPin(const char* saved, void (*save)(const char*)) {
 }
 
 void RdlCore::clearSimulationInput() {
-  clearPinInput();
+  cancelPinChange();
   prefix_ = 0;
   collectingPin_ = false;
   inputOverflow_ = false;
@@ -493,6 +517,7 @@ void RdlCore::simulationKey(char k) {
   for (uint8_t i = 0; i < sizeof testPin_; ++i) difference |= keys_[i] ^ testPin_[i];
   const bool valid = klen_ && !inputOverflow_ && testPin_[0] && difference == 0;
   clearSimulationInput();
+  pinTone(valid);
   if (valid) {
     simFails_ = 0;
     if (const char* reason = simulationUnlock()) evt("SIM", reason);
@@ -562,7 +587,7 @@ void RdlCore::onKey(char k) {
     case 'D': indication = "D"; break;
     default: if (k < '0' || k > '9') return;
   }
-  evt("KEYPRESS", indication);
+  evt("KEYPRESS", (pinStep_ != AUTH || collectingPin_) && k >= '0' && k <= '9' ? "DIGIT" : indication);
   if (sim_ != SIM_OFF) { simulationKey(k); return; }
   if (lockout_) { buzzUntil_ = now_ + 300; return; }
   buzzUntil_ = now_ + 40;  // 키 클릭음
@@ -572,12 +597,36 @@ void RdlCore::onKey(char k) {
     else normalPinOverflow_ = true;
     return;
   }
-  if (k == 'D') { clearPinInput(); requestLock(SRC_KEYPAD, -1); return; }
-  if (k != '#') { clearPinInput(); return; }
+  if (k != '#') {
+    cancelPinChange();
+    if (k == 'D') requestLock(SRC_KEYPAD, -1);
+    if (k == 'A' && savePin_ && doorClosed_ && fsm() == F_LOCKED) {
+      pinStep_ = CURRENT;
+      normalPinAt_ = now_;
+    }
+    return;
+  }
+  if (pinStep_ == NEW_PIN || pinStep_ == CONFIRM_PIN) {
+    const bool valid = klen_ >= PIN_MIN_LEN && !normalPinOverflow_;
+    if (pinStep_ == NEW_PIN && valid) {
+      memcpy(candidate_, keys_, sizeof candidate_);
+      clearPinInput();
+      normalPinAt_ = now_;
+      pinStep_ = CONFIRM_PIN;
+      return;
+    }
+    const bool saved = pinStep_ == CONFIRM_PIN && valid && doorClosed_ &&
+        fsm() == F_LOCKED && !memcmp(candidate_, keys_, sizeof candidate_) && savePin_(candidate_);
+    if (saved) memcpy(pin_, candidate_, sizeof pin_);
+    cancelPinChange();
+    pinTone(saved);
+    evt("KEYPAD", saved ? "PIN_SAVED" : "PIN_CANCELLED");
+    return;
+  }
   if (!klen_ && !normalPinOverflow_) return;
 
   // '#': PIN 비교 — 길이와 무관하게 끝까지 비교해 시간 차이를 줄인다
-  if (session_) attempts_++;
+  if (session_ && pinStep_ == AUTH) attempts_++;
   uint8_t diff = 0;
   size_t plen = strlen(pin_);
   for (size_t i = 0; i < PIN_MAX_LEN; i++) {
@@ -589,13 +638,20 @@ void RdlCore::onKey(char k) {
   clearPinInput();
   if (ok) {
     fails_ = 0;
+    if (pinStep_ == CURRENT) {
+      pinStep_ = NEW_PIN;
+      normalPinAt_ = now_;
+      pinTone(true);
+      return;
+    }
+    pinTone(true);
     if (session_) sessOk_ = true;
     requestUnlock(SRC_KEYPAD, -1);
     return;
   }
   fails_++;
-  buzzPatStart_ = now_;
-  buzzPatUntil_ = now_ + 750;
+  cancelPinChange();
+  pinTone(false);
   evt("KEYPAD", "인증 실패");
   if (fails_ >= MAX_FAILS) {
     lockout_ = true;
@@ -608,7 +664,7 @@ void RdlCore::onKey(char k) {
 void RdlCore::onRxError(RxResult r) {
   const char* code = r == RX_BAD_CS ? "ERR_CS" : (r == RX_OVERFLOW ? "ERR_LEN" : "ERR_FMT");
   char b[RDL_FRAME_MAX];
-  snprintf(b, sizeof b, "RES,000,-,ERR,%s", code);
+  RDL_FORMAT(b, sizeof b, "RES,000,-,ERR,%s", code);
   if (send_) send_(b);
 }
 

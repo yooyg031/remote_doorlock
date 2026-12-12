@@ -33,6 +33,20 @@ static void cmd(const char* body) {
 static void keys(const char* s) { for (; *s; s++) { c.onKey(*s); run(50); } }
 static void reset() { out.clear(); previousMotion.clear(); t = 0; c = RdlCore(); c.begin(0, cap, "1234"); }
 
+static std::string savedPin;
+static bool savePin(const char* pin) { savedPin = pin; return true; }
+static bool saveFailure(const char*) { return false; }
+
+static bool checkTone(bool success) {
+  for (int ms = 0; ms < 1050; ++ms) {
+    const bool expected = success ? ms < 100 || (ms >= 250 && ms < 650)
+                                  : ms < 1000 && ms % 200 < 100;
+    if (c.buzzer() != expected) return false;
+    run(1);
+  }
+  return true;
+}
+
 int main() {
   // 프레임
   {
@@ -149,6 +163,42 @@ int main() {
   c.begin(0, cap, "123456789");
   keys("12345678#"); run(400);
   CHECK(c.servoDeg() == 0, "invalid provisioned PIN fails closed");
+
+  reset();
+  keys("9876"); c.onKey('#');
+  CHECK(checkTone(false) && c.fsm() == F_LOCKED, "wrong PIN: five short beeps");
+  keys("1234"); c.onKey('#');
+  CHECK(checkTone(true) && c.fsm() == F_UNLOCKED, "valid PIN: short then long without servo overlap");
+  reset();
+  c.setPinWriter(savePin);
+  keys("A0000#");
+  CHECK(c.fails() == 1 && savedPin.empty(), "change requires current PIN");
+  keys("A1234#5678#5679#");
+  CHECK(savedPin.empty() && c.fsm() == F_LOCKED, "mismatch leaves PIN unchanged");
+  keys("A1234#123#");
+  CHECK(savedPin.empty() && c.fsm() == F_LOCKED, "reject short PIN");
+  keys("A1234#123456789#");
+  CHECK(savedPin.empty(), "reject overlong PIN");
+  keys("A1234#5678#"); run(PIN_IDLE_MS); keys("5678#");
+  CHECK(savedPin.empty() && c.fsm() == F_LOCKED, "timeout cancels change");
+  keys("A1234#5678#*5678#");
+  CHECK(savedPin.empty(), "star cancels change");
+  c.setPinWriter(saveFailure);
+  keys("A1234#5678#5678#5678#");
+  CHECK(c.fsm() == F_LOCKED, "failed write keeps previous PIN");
+  c.setPinWriter(savePin);
+  out.clear();
+  keys("A1234#09876543#09876543#");
+  CHECK(savedPin == "09876543" && c.fsm() == F_LOCKED && has("PIN_SAVED"), "save eight digits including initial zero");
+  CHECK(has("KEYPRESS,DIGIT") && !has("KEYPRESS,0") && !has("KEYPRESS,1"), "change digits are masked");
+  keys("1234#"); run(350);
+  CHECK(c.fsm() == F_LOCKED, "old PIN denied");
+  keys("09876543#"); run(350);
+  CHECK(c.fsm() == F_UNLOCKED, "new PIN accepted");
+  reset();
+  c.setPinWriter(savePin);
+  for (int i=0; i<5; ++i) keys("A9999#");
+  CHECK(c.fsm() == F_LOCKOUT, "change attempts share lockout");
 
   // 키패드 정상 PIN
   reset();

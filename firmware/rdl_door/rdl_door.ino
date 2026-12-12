@@ -6,9 +6,7 @@
 #include "config.h"
 #include "proto.h"
 #include "core.h"
-#if RDL_BENCH_SERVO
-#include <EEPROM.h>
-#endif
+#include "pin_store.h"
 
 static const byte ROWS = 4, COLS = 4;
 static char keymap[ROWS][COLS] = {
@@ -55,71 +53,16 @@ static void publishDistance(int cm) {
   core.setDistance(c < lower ? lower : (c > upper ? upper : c));
 }
 
+static PinStore<32, PIN_MIN_LEN, PIN_MAX_LEN> normalStore;
+static bool saveNormalPin(const char* pin) { return normalStore.save(pin); }
+
 #if RDL_BENCH_SERVO
-struct TestPinRecord {
-  uint8_t marker;
-  uint8_t generation;
-  char digits[7];
-  uint8_t checksum;
-};
-
-static uint8_t pinChecksum(const TestPinRecord& record);
-static bool validTestPin(const TestPinRecord& record);
-
-static uint8_t testPinSlot = 1;
-static uint8_t testPinGeneration = 0;
-
-static uint8_t pinChecksum(const TestPinRecord& record) {
-  uint8_t check = record.generation;
-  for (char digit : record.digits) {
-    check ^= (uint8_t)digit;
-    for (uint8_t bit = 0; bit < 8; ++bit) {
-      check = (check & 0x80) ? (check << 1) ^ 0x07 : check << 1;
-    }
-  }
-  return check;
-}
-
-static bool validTestPin(const TestPinRecord& record) {
-  if (record.marker != 0xA7 || record.checksum != pinChecksum(record) ||
-      !record.digits[0] || record.digits[6]) return false;
-  bool ended = false;
-  for (char digit : record.digits) {
-    if (!digit) ended = true;
-    else if (ended || digit < '0' || digit > '9') return false;
-  }
-  return true;
-}
-
-static void saveTestPin(const char* pin) {
-  TestPinRecord record = {};
-  record.generation = testPinGeneration + 1;
-  memcpy(record.digits, pin, sizeof record.digits);
-  record.checksum = pinChecksum(record);
-  uint8_t slot = 1 - testPinSlot;
-  const int address = slot * sizeof record;
-  EEPROM.update(address, 0);
-  EEPROM.put(address, record);
-  EEPROM.update(address, 0xA7);
-  testPinSlot = slot;
-  testPinGeneration = record.generation;
-}
-
+static PinStore<0, 1, 6> testStore;
+static void saveTestPin(const char* pin) { testStore.save(pin); }
 static void setupTestPin() {
-  TestPinRecord first, second;
-  EEPROM.get(0, first);
-  EEPROM.get(sizeof first, second);
-  const bool firstValid = validTestPin(first);
-  const bool secondValid = validTestPin(second);
-  if (!firstValid && !secondValid) {
-    core.configureTestPin("", saveTestPin);
-    return;
-  }
-  const uint8_t difference = second.generation - first.generation;
-  testPinSlot = secondValid && (!firstValid || (difference && difference < 128)) ? 1 : 0;
-  const TestPinRecord& record = testPinSlot ? second : first;
-  testPinGeneration = record.generation;
-  core.configureTestPin(record.digits, saveTestPin);
+  char saved[7] = {};
+  testStore.load(saved, "");
+  core.configureTestPin(saved, saveTestPin);
 }
 #endif
 
@@ -161,7 +104,10 @@ void setup() {
   reedStable = reedStable && reedRaw;
   uint32_t now = millis();
   reedChangedAt = now;
-  core.begin(now, sendBody, RDL_DEVICE_PIN, reedStable);
+  char saved[PIN_MAX_LEN + 1] = {};
+  normalStore.load(saved, RDL_DEVICE_PIN);
+  core.begin(now, sendBody, saved, reedStable);
+  core.setPinWriter(saveNormalPin);
   lastServo = core.servoDeg();
   servo.write(lastServo);
   servo.attach(PIN_SERVO);

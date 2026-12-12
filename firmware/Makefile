@@ -24,7 +24,7 @@ ARDUINO_CORE ?= /tmp/ard/ArduinoCore-avr
 SERVO_LIB    ?= /tmp/ard/Servo
 KEYPAD_LIB   ?= /tmp/ard/Keypad
 MCU = -mmcu=atmega328p -DF_CPU=16000000L -DARDUINO=10819 -DARDUINO_AVR_UNO -DARDUINO_ARCH_AVR
-INC = -I$(ARDUINO_CORE)/cores/arduino -I$(ARDUINO_CORE)/variants/standard -I$(SERVO_LIB)/src -I$(KEYPAD_LIB)/src -Irdl_door
+INC = -I$(ARDUINO_CORE)/libraries/EEPROM/src -I$(ARDUINO_CORE)/cores/arduino -I$(ARDUINO_CORE)/variants/standard -I$(SERVO_LIB)/src -I$(KEYPAD_LIB)/src -Irdl_door
 CFLAGS   = $(MCU) $(INC) -Os -w -ffunction-sections -fdata-sections -flto
 CXXFLAGS = $(CFLAGS) -std=gnu++11 -fno-exceptions -fno-threadsafe-statics -fpermissive
 
