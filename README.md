@@ -34,6 +34,7 @@ RDL_SERIAL_PORT=/tmp/rdl-uno RDL_COOKIE_SECURE=false RDL_CAMERA=none python -m s
    .venv/bin/python -c 'import cv2; from picamera2 import Picamera2; print(cv2.__version__)'
    ```
    Picamera2는 영상 획득에, OpenCV는 조명과 사람 감지에 사용한다. [Raspberry Pi 카메라 설치 안내](https://www.raspberrypi.com/documentation/accessories/camera-software.html)
+   카메라 방문객 판정(VISION-01)은 `.env`의 `RDL_VISION_MODE`로 고른다. 기본 `hog`(기존 전신 검출), `face+hog`(얼굴 검출 우선, 없으면 HOG 보완). 얼굴 검출 모델은 `models/`에 들어 있고 OpenCV 버전에 맞춰 자동 선택된다(4.5.4~4.7은 2022mar, 4.8 이상은 2023mar). 로드에 실패하면 Haar → HOG 순으로 내려가며 `curl -s http://127.0.0.1:8000/api/health`의 `camera.detector`에 실제 방식과 사유가 나온다. Pi 비교 시험 절차는 `python -m tools.vision_bench --help`와 `DIRECTION_NOTE.md`의 VISION-01 리뷰를 따른다.
 2. 시리얼 장치 이름 고정 (선택): `sudo cp deploy/99-rdl-uno.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger`
 3. 설정: 처음 설치할 때 `cp .env.example .env && chmod 600 .env`를 실행하고, `.venv/bin/python -m server.passwd` 출력값을 `.env`에 넣는다. udev 별칭을 사용하지 않으면 `RDL_SERIAL_PORT`를 실제 장치 경로로 지정한다. 예시의 `RDL_LOGIN_REQUIRED=false`는 개발용 기본값이다. 1주차 실물 장입은 `RDL_LOGIN_REQUIRED=true`로 확인했으며, 재현 시 관리자 사용자명과 비밀번호 해시를 설정한다.
 4. 자동 실행: `sudo cp deploy/rdl.service /etc/systemd/system/rdl.service` 후 `sudoedit /etc/systemd/system/rdl.service`에서 `User`, `WorkingDirectory`, `ExecStart`를 설치한 계정과 절대 경로에 맞춘다. 해당 계정에 시리얼 장치 접근 권한이 있는지 확인하고 `sudo systemctl daemon-reload && sudo systemctl enable --now rdl`을 실행한다. `systemctl status rdl`과 `curl -fsS http://127.0.0.1:8000/healthz`로 서비스와 통신 상태를 확인한다.

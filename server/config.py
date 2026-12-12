@@ -22,6 +22,11 @@ class Settings:
     telegram_chat_id: str = ""
     db_path: str = "data/rdl.db"
     camera: str = "auto"             # auto | picamera2 | none
+    vision_mode: str = "hog"         # VISION-01: hog | face | face+hog (비교 시험 전까지 hog 유지)
+    vision_face: str = "auto"        # auto(YuNet→Haar) | yunet | haar
+    vision_model: str = ""           # YuNet ONNX 경로. 비우면 models/face_detection_yunet_2023mar.onnx
+    vision_hog_frames: int = 0       # HOG 단독 검출 연속 프레임 수. 0이면 방식별 기본값
+    vision_hold_s: float = -1.0      # 마지막 검출 뒤 '있음' 유지 시간. 음수면 방식별 기본값
     hardware_test: bool = False
     cookie_secure: bool = True       # HTTPS(tailscale serve) 기준. 로컬 http 시험 때만 false
     cmd_timeout_s: float = 2.0

@@ -128,8 +128,12 @@ function rfidHealth() {
   return `${RFID_RESULT[r.last_result.code] || r.last_result.code} (${t})`;
 }
 // 상태 조회 결과: 'wait'(아직 없음) | 'ok' | 'fail'(네트워크 오류·HTTP 오류·세션 만료·형식 오류)
-let healthState = 'wait', healthWhy = '';
+let healthState = 'wait', healthWhy = '', healthBusy = false;
+// VISION-01: 카메라 판정은 0.75 s마다 갱신된다. 화면 반영 지연을 줄이려고 2 s마다 조회한다(이전 5 s, 응답은 수 ms).
+const HEALTH_MS = 2000;
 async function pollHealth() {
+  if (healthBusy) return;                          // 앞 조회(제한 4 s)가 끝나기 전에는 겹쳐 보내지 않는다
+  healthBusy = true;
   let h = null;
   try {
     const res = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
@@ -141,6 +145,8 @@ async function pollHealth() {
   } catch (e) {
     healthState = 'fail';
     healthWhy = e?.name === 'TimeoutError' ? '상태 조회 시간 초과' : (e?.message && !/fetch/i.test(e.message) ? e.message : '상태 조회 실패');
+  } finally {
+    healthBusy = false;
   }
   rfidInfo = h?.rfid || null;                      // 시험 모드에서는 /api/hardware-test가 RFID 줄을 더 자주 갱신
   if (!simulationAvailable) showRfid();
@@ -150,7 +156,7 @@ async function pollHealth() {
 
 // UI-04 Telegram 진단(EVT-003): notifier {enabled, sent, failed}. sent·failed는 서버가 Telegram API에 보낸 처리 결과이고
 // 휴대폰 수신 여부는 아니다(TC-06에서 따로 확인). 필드 누락·조회 실패는 '확인 안 됨'으로 표시한다.
-let lastNotifierFailed = null;
+let lastNotifierFailed = null, notifierRiseUntil = 0;
 function showNotifier(n) {
   const val = $('notifierVal'), sub = $('notifierSub');
   const valid = n && typeof n.enabled === 'boolean' && Number.isInteger(n.sent) && Number.isInteger(n.failed);
@@ -166,7 +172,9 @@ function showNotifier(n) {
     lastNotifierFailed = n.failed;
     return;
   }
-  const rising = lastNotifierFailed != null && n.failed > lastNotifierFailed;
+  // 실패가 늘면 안내를 15 s 유지한다(조회 주기 2 s라 한 번만 보이면 놓치기 쉽다)
+  if (lastNotifierFailed != null && n.failed > lastNotifierFailed) notifierRiseUntil = Date.now() + 15000;
+  const rising = Date.now() < notifierRiseUntil;
   lastNotifierFailed = n.failed;
   val.textContent = `켜짐, 성공 ${n.sent} 실패 ${n.failed}`;
   val.className = 'row-val' + (n.failed > 0 ? ' v-warn' : ' v-open');
@@ -193,14 +201,15 @@ function showVision(cam) {
     return;
   }
   set('visLight', v.light === true ? '켜짐' : v.light === false ? '꺼짐' : '알 수 없음');
-  if (v.person === true) set('visPerson', '있어요', 'warn');
+  // source(VISION-01): 'face' 얼굴 검출, 'hog' 전신 검출, 없음 = 유지 시간 안의 직전 검출
+  if (v.person === true) set('visPerson', v.source === 'face' ? '있어요 (얼굴)' : v.source === 'hog' ? '있어요 (전신)' : '있어요', 'warn');
   else if (v.person === false) set('visPerson', '없어요');
   else set('visPerson', v.light === false ? '어두워서 판단 못 함' : '알 수 없음');
   const age = v.ts ? Math.round(Date.now() / 1000 - v.ts) : null;
   $('visNote').textContent = v.error ? v.error
     : age != null ? `${age}초 전 화면 기준${v.brightness != null ? `, 밝기 ${v.brightness}` : ''}` : '';
 }
-setInterval(pollHealth, 5000);
+setInterval(pollHealth, HEALTH_MS);
 function showRfid() {
   const field = $('rfidStatus');
   if (!simulationAvailable) { field.textContent = rfidHealth(); field.className = ''; return; }

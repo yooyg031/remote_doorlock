@@ -25,8 +25,14 @@ class _Output(io.BufferedIOBase):
 
 
 class Camera:
-    def __init__(self, mode: str = "auto", size: tuple[int, int] = (640, 480)):
+    FRAME_MAX_AGE_S = 2.0      # 이보다 오래된 프레임은 분석하지 않는다
+    RESULT_MAX_AGE_S = 4.0     # 이보다 오래된 판정은 null로 내보낸다
+    PERIOD_S = 0.75            # 분석 주기
+
+    def __init__(self, mode: str = "auto", size: tuple[int, int] = (640, 480), vision: dict | None = None):
         self.mode, self.size = mode, size
+        self.vision_opts = dict(vision or {})      # VisionAnalyzer 인자 (mode, face, model_path, hog_frames, hold_s)
+        self.detector = "hog"
         self.available = False
         self.error = ""
         self._out = _Output()
@@ -34,12 +40,14 @@ class Camera:
         self._vision_stop = threading.Event()
         self._vision_worker: threading.Thread | None = None
         self._vision = {"light": None, "person": None, "brightness": None, "ts": None, "error": None}
+        self._last_frame = 0.0
 
     @property
     def vision(self) -> dict:
         result = self._vision
-        if result["ts"] is not None and time.time() - result["ts"] > 4:
-            return dict(result, light=None, person=None, brightness=None, error="최근 분석 프레임 없음")
+        if result["ts"] is not None and time.time() - result["ts"] > self.RESULT_MAX_AGE_S:
+            return dict(result, light=None, person=None, brightness=None, source=None,
+                        error="최근 분석 프레임 없음")
         return result
 
     def start(self) -> None:
@@ -73,36 +81,42 @@ class Camera:
             except Exception:
                 pass
 
+    def make_analyzer(self):
+        from .vision import VisionAnalyzer
+        analyzer = VisionAnalyzer(**self.vision_opts)
+        self.detector = analyzer.status
+        log.info("카메라 판정 방식: %s", self.detector)
+        return analyzer
+
+    def analyze_once(self, analyzer) -> bool:
+        """가장 최근 MJPEG 프레임 하나를 판정한다. 새 프레임이 없거나 오래됐으면 False (기존 판정 유지 → 4 s 뒤 만료)."""
+        with self._out.cond:
+            frame, frame_at = self._out.frame, self._out.frame_at
+        if frame is None or frame_at == self._last_frame or time.monotonic() - frame_at > self.FRAME_MAX_AGE_S:
+            return False
+        self._last_frame = frame_at
+        r = analyzer.analyze(frame)
+        if r is None:
+            return False
+        self._vision = {"light": r["light"], "person": r["person"], "brightness": r["brightness"],
+                        "ts": time.time(), "error": None,
+                        # 추가 필드(VISION-01): 근거와 지연. 화면은 앞의 5개만 쓴다.
+                        "source": r["hit"], "detector": self.detector,
+                        "detect_ms": round(r["detect_s"] * 1000, 1),
+                        "lag_ms": round((time.monotonic() - frame_at) * 1000, 1)}
+        return True
+
     def _analyze(self) -> None:
         try:
-            import cv2
-            import numpy as np
-
-            detector = cv2.HOGDescriptor()
-            detector.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-            last_frame = 0.0
-            light = None
-            while not self._vision_stop.wait(0.75):
-                with self._out.cond:
-                    frame, frame_at = self._out.frame, self._out.frame_at
-                if frame is None or frame_at == last_frame or time.monotonic() - frame_at > 2:
-                    continue
-                last_frame = frame_at
-                gray = cv2.imdecode(np.frombuffer(frame, np.uint8), cv2.IMREAD_GRAYSCALE)
-                if gray is None:
-                    continue
-                sample = cv2.resize(gray, (320, 240), interpolation=cv2.INTER_AREA)
-                brightness = round(float(np.median(sample)), 1)
-                if light is None or brightness <= 45 or brightness >= 60:
-                    light = brightness >= 53
-                person = None
-                if light:
-                    boxes, _ = detector.detectMultiScale(sample, hitThreshold=0.4, winStride=(8, 8), scale=1.1)
-                    person = len(boxes) > 0
-                self._vision = {"light": light, "person": person, "brightness": brightness,
-                                "ts": time.time(), "error": None}
+            analyzer = self.make_analyzer()
+            while not self._vision_stop.wait(self.PERIOD_S):
+                self.analyze_once(analyzer)
         except ImportError:
             self._vision = dict(self._vision, error="OpenCV를 설치하면 카메라 감지를 사용할 수 있습니다.")
+        except ValueError as exc:      # RDL_VISION_* 설정 오류
+            self.detector = "설정 오류"
+            self._vision = dict(self._vision, light=None, person=None, brightness=None, error=str(exc))
+            log.warning("카메라 판정 설정 오류 — %s", exc)
         except Exception as exc:
             self._vision = dict(self._vision, light=None, person=None, brightness=None, error="카메라 감지 오류")
             log.warning("카메라 감지 중단 — %s", exc)

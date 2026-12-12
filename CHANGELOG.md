@@ -1,5 +1,15 @@
 # 개발 변경 이력
 
+## 카메라 — VISION-01 얼굴 검출 후보와 비교 시험 도구 (2026-12-12)
+
+- 사용자 결정으로 Pi 비교 시험 전에 `main`에 합쳤다. 되돌릴 기준 `1357e9a`.
+
+- `server/vision.py`: 방문객 판정을 카메라 모듈에서 분리했다. `RDL_VISION_MODE=hog | face | face+hog`. 기본 `hog`는 기존 동작(연속 1프레임, 유지 없음)과 같다. `face+hog`는 얼굴(YuNet 또는 Haar)이 보이면 바로 '있음', 얼굴이 없으면 HOG가 2프레임 연속일 때 '있음', 마지막 검출 뒤 1.5초 유지(Pi 시험으로 조정).
+- 모델 `models/face_detection_yunet_2022mar.onnx`(OpenCV 4.5.4~4.7)·`2023mar.onnx`(4.8 이상)를 넣고 버전에 맞춰 고른다. 로드·첫 추론 실패 시 Haar → HOG로 내려가고 `/api/health`의 `camera.detector`에 사유를 남긴다.
+- `camera.vision`의 기존 필드(light, person, brightness, ts, error)와 2초 입력 건너뛰기·4초 만료는 그대로다. 추가 필드: `source`(face/hog), `detector`, `detect_ms`, `lag_ms`.
+- `tools/vision_bench.py`: 서버 `/stream.mjpg` 프레임을 모든 후보에 똑같이 넣는 조건별 비교(run/report/replay)와 CPU·RAM·FPS·지연·응답 측정(live).
+- 화면: 카메라 감지 조회를 5초에서 2초로 줄이고(겹쳐 보내지 않음) '있어요 (얼굴)/(전신)'으로 근거를 표시한다. Telegram 실패 증가 안내는 15초 유지한다.
+
 ## 화면 — 2주차 UI-04·UI-05 (2026-12-12)
 
 - UI-04: 부품 상태 목록에 "Telegram 알림" 줄을 추가했다. `/api/health`의 `notifier`로 꺼짐/켜짐과 서버 전송 성공·실패 횟수를 보여 주고, 실패가 늘면 알린다. 필드 누락·형식 오류·세션 만료·조회 실패는 "확인 안 됨"으로 표시하고 RFID·카메라 감지도 이전 값을 남기지 않는다.
