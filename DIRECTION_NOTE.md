@@ -15,7 +15,7 @@
 | UI-04 Telegram 진단 표시 | 화면 AI | 구현·브라우저 모의 응답 시험 완료 · `main` 반영 · Codex 검토 대기 |
 | UI-05 무응답·연결 단절 표시 검증 | 화면 AI | 검증·보완 완료 · `main` 반영 · 서버 링크 다운 판정 시간 확인 요청 · Codex 검토 대기 |
 | CAM-001 웹 정지 사진 저장 표시 | 화면 AI | 조건부 보류 · 검사 사진을 장비에서 저장하면 화면 개발 불필요 |
-| VISION-01 얼굴 검출을 활용한 방문객 유무 판정 | 카메라 개발 AI · Codex 통합 검토 | 착수 요청 · 아래 개발 지시 및 완료 기준 참조 |
+| VISION-01 얼굴 검출을 활용한 방문객 유무 판정 | 카메라 개발 AI · Codex 통합 검토 | 후보 구현·시험 도구·단위시험 완료(브랜치 `vision/face-detect`) · 기본값 `hog` 유지 · **Pi 실물 비교 시험 미실시** · Codex 검토 대기 |
 
 ## VISION-01 · 얼굴 검출을 활용한 방문객 유무 판정 · 2026-12-12
 
@@ -28,6 +28,7 @@
 - 비교 시험. 같은 장비와 위치에서 30·60·100·150 cm별 정면, 측면, 상반신, 마스크, 역광, 저조도 및 빈 배경을 시험한다. 조건당 10회 이상 반복하고 기준 HOG와 후보에 동일한 입력을 제공한다. 방문 단위 TP·FP·FN·TN, 재현율, 정밀도, 빈 화면 오탐률, 판단 불가 비율을 기재한다. 판단 불가로 누락이 가려지지 않도록 전체 방문 대비 검출 성공률도 보고한다.
 - 채택 기준. 근거리 30·60 cm에서 검출 성공률이 향상되고 빈 화면 오탐률이 악화되지 않아야 한다. 분석 지연과 화면 반영 지연을 나누어 중앙값·95백분위, Raspberry Pi CPU·RAM, MJPEG FPS 및 키패드·웹 명령 응답을 비교한다. 통신 단절이나 제어 회귀가 발생하면 기본 적용을 보류한다.
 - 완료 리뷰. 아래에 브랜치, 커밋, 수정 파일, 실행법, 비교표, 실패 사례, 미실시 항목과 권장 설정을 남긴다. Codex가 다음 제어 작업 전에 실제 변경과 대조하여 수용·보완·보류 및 반영 위치를 기록한다.
+- **착수 기록** — 2026-12-12 카메라 개발 AI(Claude, 화면 AI 겸임). 시작 `main` `1357e9a` → 브랜치 `vision/face-detect`. 리뷰는 아래 `작업 리뷰`의 VISION-01 항목.
 
 ## 2주차 후속 작업 인계 · 2026-12-12
 
@@ -245,3 +246,45 @@
 - UI-03: 현재 서버는 태그 감지 경로(`rfid.last_result.code`가 `commanded`, `rejected`, `offline`, `busy`, `unknown`)이며 화면은 이를 "열기 지령 전달/열기 거부/아두이노 연결 없음/처리 중이라 건너뜀/결과 미확인"과 시각으로 표시한다. 등록·미등록·판독 오류 코드가 확정되면 그 계약으로 구현한다. 이번에는 변경 없음.
 - CAM-001: 인계 조건대로 보류(장비에서 검사 사진을 저장하면 화면 개발 불필요).
 - `main` 반영: 사용자 요청으로 `ui/week2-ui04-ui05`(`2cd7a10`)를 2026-12-12에 `main`에 fast-forward로 합치고 작업 브랜치를 지웠다.
+
+### VISION-01 얼굴 검출 후보와 비교 시험 도구 · 2026-12-12 · 카메라 개발 AI (Claude)
+
+- 시작 `main` `1357e9a` → 브랜치 `vision/face-detect`, 구현 커밋 `4e5df6c`. 수정 파일: `server/vision.py`(신규), `server/camera.py`, `server/config.py`, `server/app.py`(`/api/health`에 `camera.detector`), `server/static/twin.js`, `.env.example`, `models/`(신규), `tools/vision_bench.py`(신규), `tests/test_vision.py`(신규), `README.md`, `CHANGELOG.md`.
+- **기본 동작은 바뀌지 않는다.** `RDL_VISION_MODE` 기본 `hog`는 0524fae와 같은 경로(회색 디코드 → 320×240 INTER_AREA → 조도 히스테리시스 45/53/60 → HOG `hitThreshold=0.4`, 연속 1프레임, 유지 없음)다. 채택 기준을 Pi에서 확인하기 전에는 기본값을 바꾸지 않았다.
+- 판정 방식(`server/vision.py`):
+  - `face+hog`: 얼굴이 보이면 그 프레임에서 바로 '있음'(HOG는 돌리지 않음). 얼굴이 없으면 HOG가 `RDL_VISION_HOG_FRAMES`(기본 2) 프레임 연속일 때 '있음'. 마지막 검출 뒤 `RDL_VISION_HOLD_S`(기본 1.5 s ≈ 2프레임) 동안 '있음' 유지. 2와 1.5 s는 단발 오탐·표시 지연을 Pi에서 재기 전의 **임시값**이다.
+  - `face`: 얼굴만. 비교용.
+  - 얼굴 검출기 `RDL_VISION_FACE=auto`(YuNet → Haar) | `yunet` | `haar`. YuNet 점수 0.7, NMS 0.3. Haar는 `equalizeHist` 후 `scaleFactor 1.1`, `minNeighbors 5`, `minSize 20×20`.
+  - 얼굴 모드는 컬러 디코드를 `IMREAD_REDUCED_COLOR_2`로 해서 640×480 → 320×240을 디코드 단계에서 줄인다.
+  - 저조도(`light=false`)면 검출을 돌리지 않고 `person=null`, 연속·유지 상태를 지운다.
+- 3상태·만료: `person` true / false / null 구분, 2초 넘은 입력 건너뛰기, 4초 넘은 결과 null(`error="최근 분석 프레임 없음"`) 유지. 기존 필드 다섯 개는 그대로이고 `source`(face/hog/null), `detector`, `detect_ms`(검출 시간), `lag_ms`(프레임 기록 → 판정 완료)만 추가했다. 화면은 앞의 다섯 개와 `source`만 쓴다.
+- 모델과 OpenCV 버전 (`models/README.md`):
+  - YuNet `2022mar`(OpenCV 4.5.4~4.7), `2023mar`(4.8 이상·5.x)을 저장소에 넣었다(MIT, 합계 약 0.6 MB, 해시는 opencv_zoo LFS oid와 일치). 설치된 버전을 보고 고르며 `RDL_VISION_MODEL`로 바꿀 수 있다.
+  - 실측: OpenCV 4.6.0 + 2023mar은 첫 추론에서 `eltwise_layer` shape 오류, 5.0.0 + 2022mar은 출력 개수 오류. 그래서 로드 직후 빈 화면 한 장을 추론해 실패를 잡는다.
+  - 실패 시 Haar → (Haar 파일이 없으면) HOG만 사용. 실제 방식과 사유는 `/api/health`의 `camera.detector`(예: `haar+hog (YuNet 모델 없음: …)`)와 서버 로그에 남는다. 설정 값 오류는 `camera.vision.error`에 문구로 나온다.
+  - **Pi의 OpenCV 버전은 기록에 없어 확실하지 않음.** Bookworm apt는 4.6일 것으로 추측하며, 이 경우 2022mar이 선택된다. 설치 후 `python3 -c 'import cv2;print(cv2.__version__)'`와 `camera.detector`를 리뷰에 적어 달라. apt OpenCV에서 Haar 파일이 없으면 `sudo apt install -y opencv-data`(필요 여부 확실하지 않음).
+- 경계: 얼굴 상자 개수만 쓴다. 식별·등록·특징 벡터·자동 사진 저장·잠금 해제 연동 없음. 기존 MJPEG 출력 버퍼를 읽으며 카메라를 다시 열지 않는다. 분석은 기존 데몬 스레드에서 돌고 제어 루프·WebSocket과 분리돼 있다.
+- 화면(화면 AI 영역, 같이 반영): 카메라 감지 조회를 5 s → **2 s**로 줄였다(앞 요청이 끝나기 전에는 겹쳐 보내지 않음). 판정은 0.75 s마다 바뀌는데 5 s 조회면 화면 반영이 평균 2.5 s 이상 늦기 때문이다. '있어요 (얼굴)' / '있어요 (전신)'으로 근거를 보이고, 유지 시간 안의 '있음'과 이전 서버(`source` 없음)는 '있어요'. 조회가 잦아져 Telegram '실패가 늘었어요' 안내가 2 s 만에 사라지지 않게 15 s 유지로 바꿨다.
+- 실행법 (Pi, 서버 실행 중):
+  ```bash
+  python -m tools.vision_bench run --distance 30 --pose front --reps 10   # 조건마다 반복, 시도마다 Enter, 6 s
+  python -m tools.vision_bench run --empty --reps 10
+  python -m tools.vision_bench report        # 마크다운 비교표 → 이 문서에 붙인다
+  # 서버를 RDL_VISION_MODE=hog / face+hog로 각각 띄운 뒤
+  python -m tools.vision_bench live --seconds 60 --label hog
+  ```
+  - `run`은 `/stream.mjpg`의 같은 프레임을 HOG, Haar+HOG, YuNet+HOG, Haar, YuNet에 똑같이 넣는다(0.75 s 간격, 2 s 넘은 프레임 제외). 시도 단위로 한 번이라도 '있음'이면 검출, 모든 프레임이 null이면 판단 불가.
+  - `report`는 조건별 TP/FN/FP/TN/판단 불가, 재현율, 정밀도, 근거리(30·60 cm) 재현율, 빈 화면 오탐률, 판단 불가율, 판정 정확도, 첫 검출 시각, 검출 시간 중앙값·95%와 채택 조건 충족 여부를 낸다. 판단 불가는 분모에 넣어 따로 보이므로 누락이 가려지지 않는다.
+  - `--save-frames`로 저장하면 `replay --hog-frames N --hold S`로 연속 프레임 수·유지 시간만 바꿔 다시 평가한다. 저장 프레임은 참가자 동의를 받고 시험 뒤 지운다(`data/`는 Git 제외).
+  - `live`는 서버 프로세스 CPU(코어 1개 기준 %)·RSS, 여유 RAM, MJPEG FPS, 분석 주기, `detect_ms`·`lag_ms` 중앙값·95%, 화면 반영 추정(lag + 데이터 나이 + 조회 주기/2), `/api/health` 응답, WebSocket ping 왕복을 `data/vision_bench/live.jsonl`에 남긴다. **키패드 응답은 자동 측정하지 않는다** — 방식별로 PIN 입력 → '문 열림' 표시를 수동 10회.
+- 시험 결과 (컨테이너, Pi 아님):
+  - `make -C firmware test` 66개, `python -m pytest -q tests` 42개(기존 27 + VISION 15) 통과. `tests/test_vision.py`는 OpenCV 4.6.0(py3.11, numpy<2)과 5.0.0에서 모두 통과: 판정 규칙, 조도 히스테리시스 유지, 2 s 건너뛰기·같은 프레임 재분석 안 함, 4 s 만료, 버전별 모델 선택, 모델 없음·버전 불일치·구버전·Haar 없음 폴백, JPEG 경로.
+  - 합성 카메라(밝기 조절 프레임을 `_Output`에 주입)로 실제 서버를 띄워 `/api/health`(`detector: yunet+hog`, 밝음 → false, 어두움 → null), `run`/`report`/`replay`/`live` 동작을 확인했다.
+  - 브라우저: VISION 화면 10/10(실제 서버 카메라 줄, 2 s 주기 4회 [2.0, 2.0, 2.0], 느린 응답 때 겹침 없음, 얼굴/전신/유지/없음/저조도/이전 서버 표시), UI-04 14/14(15 s 유지 반영해 기대값 수정), UI-01 14/14, 제어 시퀀스 17/17, UI-05 9/9.
+  - 검출 시간 참고값(x86 Xeon 2.3 GHz 2코어, 320×240 질감 화면, 디코드 포함 중앙값): HOG 4.3 ms, YuNet 5.5 ms, YuNet+HOG 9.8 ms, Haar 41 ms, Haar+HOG 45 ms (OpenCV 4.6). **Pi 3B+ 값은 알 수 없습니다** — 몇 배 느릴지는 추측이 되므로 적지 않는다. Haar는 질감이 많은 배경에서 비용이 커서 0.75 s 주기를 넘길 수 있으니 `live`의 분석 주기와 CPU를 꼭 본다.
+- 비교표: **실제 얼굴·사람 영상으로 잰 결과가 없다.** 컨테이너에는 카메라와 시험 참가자가 없고, 실존 인물 사진으로 대신하지 않았다. 재현율·정밀도·오탐률은 Pi에서 `report`로 채운다.
+- 알려진 실패·주의 사례: ① YuNet 2022mar + OpenCV 4.6에서 640×480 완전 검은 화면에 점수 0.73~0.80의 오검출이 2개 나왔다(320×240에서는 없음, 밝기 20·128·200 단색과 흐린 잡음 30장에서도 없음). 분석은 320×240이고 어두우면 검출을 돌리지 않아 현재 경로에서는 나타나지 않지만, `RDL_VISION_MODEL`이나 해상도를 바꿀 때 주의. ② 시도 단위 '한 번이라도 있음' 기준이라 유지 시간이 길수록 빈 화면 오탐도 길게 보인다 — `replay`로 hold를 바꿔 같이 본다.
+- 미실시: Pi 실물 비교(30·60·100·150 cm × 정면·측면·상반신·마스크·역광·저조도, 빈 배경, 조건당 10회), Pi CPU·RAM·FPS·지연·웹/키패드 응답, Pi OpenCV 버전 확인, 연속 프레임 수·유지 시간 확정.
+- 권장 설정: Pi 시험 전까지 `RDL_VISION_MODE=hog`(기본). 시험 후보는 `face+hog` + `RDL_VISION_FACE=yunet`(가장 가볍다). 근거리 재현율이 오르고 빈 화면 오탐률이 HOG 이하이며 `live`에서 FPS·응답 회귀가 없을 때만 `.env`에서 바꾸고, 결과표와 함께 이 문서에 기록한다.
+- **Codex 확인 요청.** ① `Camera(settings.camera, vision={…})` 생성과 `/api/health`의 `camera.detector` 추가를 서버 쪽에서 수용할지. ② Pi 장입 때 OpenCV 버전·`camera.detector` 값 기록. ③ 모델 0.6 MB를 저장소에 둘지(대안: 설치 스크립트에서 받기 — Pi가 오프라인이면 실패).
+
