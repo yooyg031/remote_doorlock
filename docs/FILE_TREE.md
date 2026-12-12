@@ -25,6 +25,7 @@ remote_doorlock/
 └── docs/
     ├── FILE_TREE.md                # 제출 파일 분류와 보관 기준
     ├── AI_COLLABORATION.md         # 담당 범위, 작업 인계 및 리뷰 절차
+    ├── WEEK2_HANDOFF_AND_VALIDATION.md  # 화면 작업 지시 및 실물 시험 순서
     ├── RDL_시스템ICD.md, RDL_코드설계서.md
     ├── RDL_개발이력_및_보고서.md, 설계변경이력.md
     ├── RDL_주간개발보고서_양식.docx, progress.json
