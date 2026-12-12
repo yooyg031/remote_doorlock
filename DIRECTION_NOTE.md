@@ -314,3 +314,5 @@ GitHub main 0524fae의 화면 파일 3개와 로컬 1276b8c의 벤치 지원 Ard
 - `main` 반영: 사용자 결정(2026-12-12 23:44)으로 Pi 비교 시험 전에 `vision/face-detect`를 `main`에 fast-forward로 합쳤다(앞서 기록한 '시험 뒤 병합' 결정을 바꿈). 되돌릴 기준은 `1357e9a`. 기본값 `RDL_VISION_MODE=hog`라 판정 동작은 이전과 같고, 화면 조회 주기 2 s·근거 표시·Telegram 안내 15 s 유지는 바로 적용된다. Pi 비교 결과와 기본값 변경 여부는 이 항목에 이어서 기록한다.
 
 - Codex 통합 검토(2026-12-12) · main 9f326b6, 구현 4e5df6c. server/app.py의 Camera 옵션과 /api/health의 camera.detector를 수용했다. server/vision.py의 YuNet 두 버전 및 라이선스를 유지한다. twin.js가 2초마다 조회하여 source=face와 hog를 각각 얼굴, 전신으로 구분한다. 장비 시험에는 face+hog와 yunet을 사용한다. 정량 비교 전까지 저장소 기본값은 hog로 유지한다.
+
+- Codex 장입 후 검토(2026-12-13) · 9f326b6의 화면 연동을 87d61c1에서 수용했습니다. 장비에서 yunet+hog 기동과 Arduino Uno 연결을 확인했습니다. 실제 얼굴·전신 표시, 빈 배경 오탐과 응답 지연은 V-01에서 비교할 예정이며 기본값 변경은 보류합니다. TC-04에서 실제 USB 분리 후 15초 이내 단절 표시 여부를 별도 계측합니다.
