@@ -108,7 +108,9 @@ def create_app(settings: Settings) -> FastAPI:
     hub = Hub()
     store = Store(settings.db_path)
     notifier = Notifier(settings.telegram_token, settings.telegram_chat_id)
-    camera = Camera(settings.camera)
+    camera = Camera(settings.camera, vision={
+        "mode": settings.vision_mode, "face": settings.vision_face, "model_path": settings.vision_model,
+        "hog_frames": settings.vision_hog_frames, "hold_s": settings.vision_hold_s})
     limiter = LoginLimiter()
     started = time.time()
     state: dict = {"tlm": None}
@@ -296,7 +298,8 @@ def create_app(settings: Settings) -> FastAPI:
             "serial": {"port": settings.serial_port, "baud": settings.baud, "port_open": bridge.link.port_open,
                        "link_up": bridge.link.up, "serial_rtt_ms": bridge.link.serial_rtt_ms},
             "counters": bridge.counters.as_dict(),
-            "camera": {"available": camera.available, "error": camera.error, "vision": camera.vision},
+            "camera": {"available": camera.available, "error": camera.error, "detector": camera.detector,
+                       "vision": camera.vision},
             "rfid": {"enabled": True, "reader": rfid.snapshot,
                      "last_result": last_rfid_result},
             "db": {"ok": store.ok(), "write_failed": store.failed},
