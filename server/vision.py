@@ -14,6 +14,7 @@ YuNet은 OpenCV 4.5.4 이상이 필요하고 버전에 맞는 모델(2022mar/202
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -122,9 +123,15 @@ class VisionAnalyzer:
             return None
         try:
             create = getattr(cv2, "FaceDetectorYN_create", None) or cv2.FaceDetectorYN.create
-            yn = create(str(path), "", (ANALYZE_W, ANALYZE_H), YUNET_SCORE, 0.3, 50)
-            # 로드 확인: 빈 화면 한 장으로 추론 경로까지 시험한다(모델·버전 불일치는 여기서 드러난다)
             import numpy as np
+            options = ((ANALYZE_W, ANALYZE_H), YUNET_SCORE, 0.3, 50)
+            if os.name == "nt" and not str(path).isascii() and ver >= (4, 8):
+                # Windows OpenCV의 파일 경로 인코딩 문제를 피한다.
+                model = np.fromfile(path, dtype=np.uint8)
+                yn = create("onnx", model, np.empty(0, dtype=np.uint8), *options)
+            else:
+                yn = create(str(path), "", *options)
+            # 로드 확인: 빈 화면 한 장으로 추론 경로까지 시험한다(모델·버전 불일치는 여기서 드러난다)
             yn.detect(np.zeros((ANALYZE_H, ANALYZE_W, 3), np.uint8))
         except Exception as exc:
             self.notes.append(f"YuNet 로드 실패: {type(exc).__name__}: {exc}"[:200])
