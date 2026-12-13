@@ -68,9 +68,9 @@
 #define US_PERIOD_MS        100        // 측정 주기
 #define US_TIMEOUT_US       12000UL    // pulseIn 제한 (약 2 m) — 루프 차단 최소화
 #define US_NEAR_CM          50
-#define US_FAR_CM           100
+#define US_FAR_CM           US_NEAR_CM
 #define US_ENTER_MS         1000       // 50 cm 이내 유지 시간
-#define US_LEAVE_MS         2000       // 100 cm 밖 유지 시간
+#define US_LEAVE_MS         2000       // 50 cm 초과 유지 시간
 #define US_INVALID_CM       999
 
 // ── 텔레메트리 ──────────────────────────────────────────

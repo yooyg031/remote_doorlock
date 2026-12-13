@@ -1,4 +1,4 @@
-"""사용자 알림 (Telegram Bot API) — 별도 큐, 실패 시 3회 재시도. 토큰이 없으면 꺼진다."""
+"""Telegram 알림을 별도 큐에서 최대 3회 전송합니다."""
 from __future__ import annotations
 
 import asyncio
@@ -37,17 +37,28 @@ class Notifier:
             self.failed += 1
 
     async def _worker(self) -> None:
+        # HTTPX INFO includes the full Bot API URL, including the token.
+        http_log = logging.getLogger("httpx")
+        if http_log.isEnabledFor(logging.INFO):
+            http_log.setLevel(logging.WARNING)
         async with httpx.AsyncClient(timeout=5.0) as client:
             while True:
                 text = await self.q.get()
                 for attempt in range(3):
                     try:
                         r = await client.post(self._url, json={"chat_id": self._chat, "text": text})
-                        if r.status_code == 200:
+                        if r.status_code == 200 and r.json().get("ok") is True:
                             self.sent += 1
                             break
                         log.warning("알림 실패 HTTP %s", r.status_code)   # 토큰은 로그에 남기지 않는다
-                    except httpx.HTTPError as e:
+                        if r.status_code == 429:
+                            delay = int(r.json().get("parameters", {}).get("retry_after", 3))
+                            await asyncio.sleep(max(1, delay))
+                            continue
+                        if 400 <= r.status_code < 500 and r.status_code != 408:
+                            self.failed += 1
+                            break
+                    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as e:
                         log.warning("알림 전송 오류: %s", type(e).__name__)
                     await asyncio.sleep(1.0 * (attempt + 1))
                 else:

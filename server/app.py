@@ -43,16 +43,18 @@ MOTION_OPS = {"UNLOCK", "LOCK", "SERVO"}
 
 # 알림 대상 이벤트 (출처, 메시지) → 알림 문구
 NOTIFY = {
+    ("DOOR", "문짝 열림"): "문 열림 · 리드 스위치 감지",
+    ("DOOR", "문짝 닫힘"): "문 닫힘 · 리드 스위치 감지",
     ("DOOR", "잠금 위치에서 문 열림"): "도어락 경고 — 잠금 위치에서 문 열림 감지",
-    ("KEYPAD", "문 열림"): "문 열림 — 현장 키패드",
-    ("KEYPAD", "문 닫힘"): "문 닫힘 — 현장 키패드",
-    ("AUTO", "문 닫힘"): "문 닫힘 — 자동 재잠금",
+    ("KEYPAD", "문 열림"): "잠금 해제 · 현장 키패드",
+    ("KEYPAD", "문 닫힘"): "잠금 · 현장 키패드",
+    ("AUTO", "문 닫힘"): "자동 재잠금",
     ("KEYPAD", "인증 실패"): "키패드 인증 실패",
     ("KEYPAD", "입력 차단"): "키패드 5회 실패 — 30초 입력 차단",
     ("DOOR", "장시간 열림"): "문짝이 60초 이상 열려 있습니다",
     ("DOOR", "문짝 열림(잠금 중)"): "잠긴 상태에서 문짝 열림 감지 — 확인 필요",
     ("DOOR", "잠금 중단"): "잠그는 중 문짝이 열려 잠금을 중단했습니다",
-    ("ULTRA", "방문객 접근"): "방문객 접근",
+    ("ULTRA", "방문객 접근"): "방문객 접근 · 50cm 이내",
     ("SYS", "BOOT"): "현장장치 재시작",
 }
 
@@ -144,6 +146,7 @@ def create_app(settings: Settings) -> FastAPI:
             return
         if result["ok"]:
             record_rfid("commanded", "res", "개방 지령 완료", True)
+            notifier.push("잠금 해제 · RFID 태그")
         else:
             record_rfid("rejected", "res", "개방 지령 거부", False)
 
@@ -410,8 +413,8 @@ def create_app(settings: Settings) -> FastAPI:
             c.recent[cid] = (time.monotonic(), signature, res)
         hub.broadcast(res)
         store.add("REMOTE", "res", f"{label} → {text}", ok, c.user, c.ip, r.get("raw"))
-        if ok and op in ("UNLOCK", "LOCK"):
-            notifier.push(f"{text} — 원격 ({c.user})")
+        if ok and serial_op in ("UNLOCK", "LOCK"):
+            notifier.push("잠금 해제 · 원격" if op == "UNLOCK" else "잠금 · 원격")
 
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket):

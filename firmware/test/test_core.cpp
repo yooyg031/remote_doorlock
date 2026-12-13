@@ -259,6 +259,16 @@ int main() {
 
   // 초음파 세션
   reset();
+  c.setDistance(51); run(2100);
+  CHECK(!has("방문객 접근"), "51 cm stays outside");
+  c.setDistance(50); run(1100);
+  CHECK(has("방문객 접근"), "50 cm enters");
+  c.setDistance(51); run(1500);
+  c.setDistance(50); run(2100);
+  CHECK(!has("세션 종료"), "brief crossing does not end session");
+  c.setDistance(51); run(2100);
+  CHECK(has("세션 종료"), "51 cm ends session");
+  reset();
   c.setDistance(35); run(1100);
   CHECK(has("ULTRA,방문객 접근"), "50 cm 이내 1 s → 세션 시작");
   keys("1111#"); keys("1234#");
