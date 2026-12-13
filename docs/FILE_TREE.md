@@ -13,6 +13,7 @@ remote_doorlock/
 │   ├── camera.py, rfid_test.py      # 영상·OpenCV 및 RC522 처리
 │   ├── auth.py, store.py, notifier.py
 │   └── static/                    # 로그인 및 디지털 트윈 HTML·JS·CSS
+├── models/                        # YuNet 모델과 라이선스
 ├── firmware/
 │   ├── rdl_door/                  # Uno 운영 펌웨어·상태 전이·프로토콜
 │   ├── diagnostics/               # 현장 키패드 배선 진단
@@ -23,9 +24,11 @@ remote_doorlock/
 ├── .github/workflows/              # Uno 빌드 및 HEX 산출
 ├── tools/                         # 배선도와 보고서 생성 도구
 └── docs/
+    ├── web/README.md               # 웹 소스와 서버 메시지 대응표
+    ├── week2/README.md             # 시험 결과와 Colab 링크
     ├── FILE_TREE.md                # 제출 파일 분류와 보관 기준
-    ├── AI_COLLABORATION.md         # 담당 범위, 작업 인계 및 리뷰 절차
-    ├── WEEK2_HANDOFF_AND_VALIDATION.md  # 화면 작업 지시 및 실물 시험 순서
+    ├── collaboration/README.md         # 담당 범위, 작업 인계 및 리뷰 절차
+    ├── week2/HANDOFF.md  # 화면 작업 지시 및 실물 시험 순서
     ├── RDL_시스템ICD.md, RDL_코드설계서.md
     ├── RDL_개발이력_및_보고서.md, 설계변경이력.md
     ├── RDL_주간개발보고서_양식.docx, progress.json

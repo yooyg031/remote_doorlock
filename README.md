@@ -10,7 +10,18 @@ Tailscale로 외부망에서도 트윈을 보며 직접 제어·디버깅할 수
 
 설계 기준: [`docs/RDL_코드설계서.md`](docs/RDL_코드설계서.md) · 작업 규칙: [`CLAUDE.md`](CLAUDE.md) · 실물 배선: [`docs/RDL_시스템ICD.md`](docs/RDL_시스템ICD.md) · 규격서 대비 변경: [`docs/설계변경이력.md`](docs/설계변경이력.md) (DCR-001 웹 서버 Flask → FastAPI)
 
-[저장소 파일 트리와 제출 파일 관리 기준](docs/FILE_TREE.md) · [AI 공동작업 방식](docs/AI_COLLABORATION.md)
+[저장소 파일 트리와 제출 파일 관리 기준](docs/FILE_TREE.md) · [AI 공동작업 방식](docs/collaboration/README.md)
+
+## 2주차 개발 자료
+
+| 찾는 자료 | 위치 |
+|---|---|
+| 실측 결과와 보고서 | [TC-01~12와 V-01](docs/week2/README.md) · [개발 이력](docs/RDL_개발이력_및_보고서.md) |
+| 웹페이지 | [화면 구성과 메시지](docs/web/README.md) · [HTML·CSS·JavaScript](server/static/) |
+| 제어 및 배포 | [Pi 서버](server/) · [Uno 펌웨어](firmware/rdl_door/) · [배포 설정](deploy/) |
+| 재현 시험 | [서버 시험](tests/) · [펌웨어 시험](firmware/test/) · [시연 순서](docs/week2/HANDOFF.md) |
+
+시연용 시제품입니다. RFID는 태그 감지를 개방 요청으로 사용하며 등록 여부를 확인하지 않습니다. 9V 망간전지 단독 시험에서는 서보가 회전하지 않았습니다.
 
 ## 1. 실물 없이 PC에서 돌려 보기 (SIL 시뮬레이터)
 펌웨어 판단 로직(`core.cpp`)을 PC에서 그대로 실행하고, 가상 시리얼로 서버와 연결한다.

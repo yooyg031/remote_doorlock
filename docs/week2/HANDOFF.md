@@ -1,6 +1,8 @@
 # 2주차 화면 AI 작업 인계 및 실물 검증
 
-2026-12-12 요구사항 대조 기준은 [코드 커밋 220e152](https://github.com/yooyg031/remote_doorlock/commit/220e15256616a95ad040846aa487df8a85a585a5)이다. 각 작업 시작 시 실제 기준 커밋을 다시 기록한다. [개발규격서 2주차 개정본](https://colab.research.google.com/drive/1g2nt_0pXVtiqHvO_fRDVFp6oC5WZP8Eu) · [공동 작업 노트](../DIRECTION_NOTE.md)
+12월 12일의 시험 계획입니다. [실측 결과와 변경된 기준](README.md)을 함께 확인하세요.
+
+2026-12-12 요구사항 대조 기준은 [코드 커밋 220e152](https://github.com/yooyg031/remote_doorlock/commit/220e15256616a95ad040846aa487df8a85a585a5)이다. 각 작업 시작 시 실제 기준 커밋을 다시 기록한다. [개발규격서 2주차 개정본](https://colab.research.google.com/drive/1g2nt_0pXVtiqHvO_fRDVFp6oC5WZP8Eu) · [공동 작업 노트](../../DIRECTION_NOTE.md)
 
 ## 화면 AI 작업 지시
 
